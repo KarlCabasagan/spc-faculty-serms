@@ -60,7 +60,28 @@ const KNOWN_HEADER_LABELS = new Set([
 	'grade',
 	'grades',
 	'score',
-	'scores'
+	'scores',
+	'q1',
+	'q2',
+	'q3',
+	'q4',
+	'p1',
+	'p2',
+	'p3',
+	'p4',
+	'term',
+	'period',
+	'grading',
+	'exam',
+	'quiz',
+	'rating',
+	'average',
+	'avg',
+	'total',
+	'1st',
+	'2nd',
+	'3rd',
+	'4th'
 ]);
 
 const HTML_ENTITY_MAP: Record<string, string> = {
@@ -167,7 +188,9 @@ function parseHtmlTableMatrix(html: string): string[][] {
 		while ((cellMatch = cellRegex.exec(rowHtml)) !== null) {
 			const attrs = cellMatch[2] ?? '';
 			const innerHtml = cellMatch[3] ?? '';
-			const text = decodeHtmlEntities(innerHtml.replace(/<[^>]+>/g, ' '))
+			const text = decodeHtmlEntities(
+				innerHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ')
+			)
 				.replace(/\u00A0/g, ' ')
 				.replace(/\s+/g, ' ')
 				.trim();
@@ -192,26 +215,41 @@ function parseHtmlTableMatrix(html: string): string[][] {
 	return rows;
 }
 
+function maxColumnCount(matrix: string[][]): number {
+	let max = 0;
+	for (const row of matrix) {
+		if (row.length > max) max = row.length;
+	}
+	return max;
+}
+
 /**
  * Parses clipboard plain text (TSV) or HTML table markup into a 2D cell matrix.
- * Prefers TSV when tab/newline structure is present; falls back to HTML `<table>` otherwise.
+ * Prefers TSV when tab structure is present; falls back to HTML `<table>` when plain
+ * text is empty or flattened without multi-column tab delimiters.
  */
 export function parseClipboardMatrix(plainText: string, htmlText = ''): string[][] {
-	const hasPlainStructure = /[\t\r\n]/.test(plainText);
-	const hasHtmlTable = /<table\b/i.test(htmlText);
-
-	if (hasPlainStructure) {
-		return parseTsvMatrix(plainText);
+	const plainMatrix = parseTsvMatrix(plainText);
+	if (!/<table\b/i.test(htmlText)) {
+		return plainMatrix;
 	}
 
-	if (hasHtmlTable) {
-		const htmlMatrix = parseHtmlTableMatrix(htmlText);
-		if (htmlMatrix.length > 0) {
-			return htmlMatrix;
-		}
+	const htmlMatrix = parseHtmlTableMatrix(htmlText);
+	if (htmlMatrix.length === 0) {
+		return plainMatrix;
 	}
 
-	return parseTsvMatrix(plainText);
+	if (plainMatrix.length === 0) {
+		return htmlMatrix;
+	}
+
+	const plainMaxCols = maxColumnCount(plainMatrix);
+	const htmlMaxCols = maxColumnCount(htmlMatrix);
+	if (htmlMaxCols > 1 && plainMaxCols <= 1) {
+		return htmlMatrix;
+	}
+
+	return plainMatrix;
 }
 
 /**

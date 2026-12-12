@@ -56,13 +56,7 @@
 	let signingOut = $state(false);
 	let logoutFormEl = $state<HTMLFormElement | null>(null);
 
-	interface PasteUndoEntry {
-		previousValues: GradeCellPatch[];
-		appliedCount: number;
-		pastedCellKeys: string[];
-	}
-
-	let pasteUndoStack = $state<PasteUndoEntry[]>([]);
+	let pasteUndoStack = $state<GradeCellPatch[][]>([]);
 	let canShortcutUndo = $state(false);
 	let ledgerResetToken = $state(0);
 
@@ -126,11 +120,11 @@
 		});
 	}
 
-	function handleBatchCellChange(patches: GradeCellPatch[], undoEntry?: PasteUndoEntry) {
+	function handleBatchCellChange(patches: GradeCellPatch[], previousValues?: GradeCellPatch[]) {
 		savedNotice = null;
 		applyPatchesToDraft(patches);
-		if (undoEntry && undoEntry.previousValues.length > 0) {
-			pasteUndoStack = [...pasteUndoStack.slice(-9), undoEntry];
+		if (previousValues && previousValues.length > 0) {
+			pasteUndoStack = [...pasteUndoStack.slice(-9), previousValues];
 			canShortcutUndo = true;
 		} else {
 			canShortcutUndo = false;
@@ -142,11 +136,11 @@
 		if (!top) return null;
 		pasteUndoStack = pasteUndoStack.slice(0, -1);
 		savedNotice = null;
-		applyPatchesToDraft(top.previousValues);
+		applyPatchesToDraft(top);
 		canShortcutUndo = pasteUndoStack.length > 0;
 		return {
-			restoredCount: top.previousValues.length,
-			restoredKeys: top.previousValues.map((patch) => `${patch.studentId}::${patch.period}`)
+			restoredCount: top.length,
+			restoredKeys: top.map((patch) => `${patch.studentId}::${patch.period}`)
 		};
 	}
 

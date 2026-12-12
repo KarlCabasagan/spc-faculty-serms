@@ -121,6 +121,19 @@ describe('parseClipboardMatrix', () => {
 		const html = '<table><tr><td>99</td><td>99</td></tr></table>';
 		expect(parseClipboardMatrix('1.25\t1.50\r\n', html)).toEqual([['1.25', '1.50']]);
 	});
+
+	it('prefers multi-column HTML table when plainText flattens columns into newlines without tabs, and strips HTML comments', () => {
+		const html = `
+			<table>
+				<tr><th>Prelim<!--comment--></th><th>Midterm</th></tr>
+				<tr><td>1.25</td><td><!--hidden-->1.50</td></tr>
+			</table>
+		`;
+		expect(parseClipboardMatrix('Prelim\nMidterm\n1.25\n1.50', html)).toEqual([
+			['Prelim', 'Midterm'],
+			['1.25', '1.50']
+		]);
+	});
 });
 
 describe('normalizePastedGradeCell', () => {
@@ -174,6 +187,8 @@ describe('isLikelyHeaderRow', () => {
 		expect(isLikelyHeaderRow(['Prelim', 'Midterm', 'Semi-final', 'Final'])).toBe(true);
 		expect(isLikelyHeaderRow(['prelim1', 'prelim2', 'prelim3', 'prelim4'])).toBe(true);
 		expect(isLikelyHeaderRow(['Midterm Exam'])).toBe(true);
+		expect(isLikelyHeaderRow(['Q1', 'Q2', 'Q3', 'Q4'])).toBe(true);
+		expect(isLikelyHeaderRow(['1st Grading', '2nd Grading'])).toBe(true);
 	});
 
 	it('never treats student status codes or numeric values as headers', () => {

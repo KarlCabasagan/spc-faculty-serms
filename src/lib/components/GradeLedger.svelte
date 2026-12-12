@@ -49,14 +49,7 @@
 		resetToken?: number;
 		onSearchChange: (value: string) => void;
 		onCellChange: (studentId: string, period: GradePeriodKey, value: string) => void;
-		onBatchCellChange: (
-			patches: GradeCellPatch[],
-			undoEntry?: {
-				previousValues: GradeCellPatch[];
-				appliedCount: number;
-				pastedCellKeys: string[];
-			}
-		) => void;
+		onBatchCellChange: (patches: GradeCellPatch[], previousValues?: GradeCellPatch[]) => void;
 		onUndoPaste: () => { restoredCount: number; restoredKeys: string[] } | null;
 		onRevertCell: (studentId: string, period: GradePeriodKey) => void;
 	} = $props();
@@ -271,13 +264,7 @@
 			const pastedCellKeys = plan.patches.map((p) => `${p.studentId}::${p.period}`);
 			onBatchCellChange(
 				plan.patches,
-				plan.previousValues.length > 0
-					? {
-							previousValues: plan.previousValues,
-							appliedCount: plan.appliedCount,
-							pastedCellKeys
-						}
-					: undefined
+				plan.previousValues.length > 0 ? plan.previousValues : undefined
 			);
 			triggerPasteFlash(pastedCellKeys);
 			selectionTarget = null;
