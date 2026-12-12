@@ -38,7 +38,7 @@ export function shouldYieldToPeer(self, peer) {
  *   ok: boolean;
  *   app?: string;
  *   nodeId?: string;
- *   hostName?: string;
+ *   pcName?: string;
  *   hostname?: string;
  *   port?: number;
  *   role?: string;
@@ -116,7 +116,7 @@ export function fetchPeerStatus(ip, port, timeoutMs = 1200) {
  *   hostname?: string;
  *   port?: number;
  *   nodeId?: string;
- *   hostName?: string;
+ *   pcName?: string;
  *   mdns: {
  *     getLocalIps: () => string[];
  *     refreshMemberships: () => void;
@@ -143,9 +143,9 @@ export function fetchPeerStatus(ip, port, timeoutMs = 1200) {
 export function createFailoverCoordinator(options) {
 	const hostname = String(options.hostname ?? 'spcfaculty.local').toLowerCase();
 	const port = Number(options.port ?? 80);
-	const hostName = options.hostName ?? os.hostname();
+	const pcName = options.pcName ?? os.hostname();
 	const nodeId =
-		options.nodeId ?? `${hostName.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${randomBytes(4).toString('hex')}`;
+		options.nodeId ?? `${pcName.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${randomBytes(4).toString('hex')}`;
 	const mdns = options.mdns;
 	const probePeer = options.probePeer ?? fetchPeerStatus;
 	const now = options.now ?? (() => performance.now());
@@ -171,7 +171,7 @@ export function createFailoverCoordinator(options) {
 	let activeSinceMono = null;
 	/** @type {number | null} */
 	let activeSince = null;
-	/** @type {{ ip: string; nodeId: string; hostName: string } | null} */
+	/** @type {{ ip: string; nodeId: string; pcName: string } | null} */
 	let activePeer = null;
 	let missedPolls = 0;
 
@@ -220,7 +220,7 @@ export function createFailoverCoordinator(options) {
 
 	/**
 	 * @param {unknown} peer
-	 * @returns {peer is { ok: true; app: string; nodeId: string; hostName: string; hostname: string; role: string; activeForMs?: number }}
+	 * @returns {peer is { ok: true; app: string; nodeId: string; pcName: string; hostname: string; role: string; activeForMs?: number }}
 	 */
 	function isValidActivePeerStatus(peer) {
 		if (!peer || typeof peer !== 'object') return false;
@@ -252,7 +252,7 @@ export function createFailoverCoordinator(options) {
 		missedPolls = 0;
 
 		const suffix = port === 80 ? '' : `:${port}`;
-		logger.log?.(`Failover role: ACTIVE (${hostName}) — serving http://${hostname}${suffix}`);
+		logger.log?.(`Failover role: ACTIVE (${pcName}) — serving http://${hostname}${suffix}`);
 
 		void mdns.announce();
 		scheduleTimeout(() => {
@@ -276,7 +276,7 @@ export function createFailoverCoordinator(options) {
 	}
 
 	/**
-	 * @param {{ ip: string; nodeId: string; hostName: string }} peer
+	 * @param {{ ip: string; nodeId: string; pcName: string }} peer
 	 */
 	function enterStandby(peer) {
 		if (stopped) return;
@@ -293,13 +293,13 @@ export function createFailoverCoordinator(options) {
 		activePeer = {
 			ip: peer.ip,
 			nodeId: peer.nodeId,
-			hostName: peer.hostName || peer.ip
+			pcName: peer.pcName || peer.ip
 		};
 		missedPolls = 0;
 
 		if (peerChanged) {
 			logger.log?.(
-				`Failover role: STANDBY (${hostName}) — active host is ${activePeer.hostName} (${activePeer.ip})`
+				`Failover role: STANDBY (${pcName}) — active host is ${activePeer.pcName} (${activePeer.ip})`
 			);
 		}
 
@@ -314,7 +314,7 @@ export function createFailoverCoordinator(options) {
 					activePeer = {
 						ip: target.ip,
 						nodeId: status.nodeId,
-						hostName: typeof status.hostName === 'string' && status.hostName ? status.hostName : target.hostName
+						pcName: typeof status.pcName === 'string' && status.pcName ? status.pcName : target.pcName
 					};
 					missedPolls = 0;
 					return;
@@ -323,7 +323,7 @@ export function createFailoverCoordinator(options) {
 				missedPolls += 1;
 				if (missedPolls >= maxMissedPolls) {
 					logger.warn?.(
-						`Active host ${target.hostName} (${target.ip}) unreachable; starting failover election.`
+						`Active host ${target.pcName} (${target.ip}) unreachable; starting failover election.`
 					);
 					const jitter = electionMinDelayMs + Math.floor(random() * electionJitterMs);
 					startProbing(jitter);
@@ -394,7 +394,7 @@ export function createFailoverCoordinator(options) {
 			if (answer.ttl === 0) {
 				if (role === 'standby' && activePeer && activePeer.ip === answer.ip) {
 					logger.log?.(
-						`Active host ${activePeer.hostName} (${answer.ip}) announced shutdown; starting election.`
+						`Active host ${activePeer.pcName} (${answer.ip}) announced shutdown; starting election.`
 					);
 					const jitter = electionMinDelayMs + Math.floor(random() * electionJitterMs);
 					startProbing(jitter);
@@ -413,7 +413,7 @@ export function createFailoverCoordinator(options) {
 					const peerInfo = {
 						ip: candidateIp,
 						nodeId: peer.nodeId,
-						hostName: typeof peer.hostName === 'string' && peer.hostName ? peer.hostName : candidateIp
+						pcName: typeof peer.pcName === 'string' && peer.pcName ? peer.pcName : candidateIp
 					};
 
 					if (role === 'probing') {
@@ -423,7 +423,7 @@ export function createFailoverCoordinator(options) {
 					} else if (role === 'active') {
 						if (shouldYieldToPeer({ nodeId, activeForMs: getActiveForMs() }, peer)) {
 							logger.warn?.(
-								`Split-brain resolved: yielding to active host ${peerInfo.hostName} (${peerInfo.ip}).`
+								`Split-brain resolved: yielding to active host ${peerInfo.pcName} (${peerInfo.ip}).`
 							);
 							void mdns.sendGoodbye();
 							enterStandby(peerInfo);
@@ -462,7 +462,7 @@ export function createFailoverCoordinator(options) {
 			ok: true,
 			app: 'faculty-serms',
 			nodeId,
-			hostName,
+			pcName,
 			hostname,
 			port,
 			role,
@@ -476,7 +476,7 @@ export function createFailoverCoordinator(options) {
 
 	return {
 		nodeId,
-		hostName,
+		pcName,
 		start,
 		stop,
 		isActive: () => role === 'active',

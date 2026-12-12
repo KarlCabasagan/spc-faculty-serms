@@ -33,7 +33,7 @@ function getHaStatusPayload() {
 		ok: true,
 		app: 'faculty-serms',
 		nodeId: os.hostname().toLowerCase(),
-		hostName: os.hostname(),
+		pcName: os.hostname(),
 		hostname: process.env.MDNS_HOSTNAME || 'spcfaculty.local',
 		port,
 		role: 'standalone',
@@ -48,7 +48,7 @@ function getHaStatusPayload() {
 const server = http.createServer((req, res) => {
 	if (req.method === 'GET' && (req.url === '/_ha/status' || req.url?.startsWith('/_ha/status?'))) {
 		res.writeHead(200, {
-			'Content-Type': 'application/json; charset=utf-8',
+			'Content-Type': 'application/json',
 			'Cache-Control': 'no-store',
 			'X-Content-Type-Options': 'nosniff'
 		});

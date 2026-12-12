@@ -7,7 +7,7 @@ import {
 
 interface MockNode {
 	nodeId: string;
-	hostName: string;
+	pcName: string;
 	ip: string;
 	online: boolean;
 	failover: ReturnType<typeof createFailoverCoordinator>;
@@ -24,7 +24,7 @@ class MockLanBus {
 		nodeId: string,
 		ip: string,
 		options: {
-			hostName?: string;
+			pcName?: string;
 			online?: boolean;
 			random?: () => number;
 			now?: () => number;
@@ -38,10 +38,10 @@ class MockLanBus {
 			reprobeWhenOfflineMs?: number;
 		} = {}
 	): MockNode {
-		const hostName = options.hostName ?? nodeId.toUpperCase();
+		const pcName = options.pcName ?? nodeId.toUpperCase();
 		const node: MockNode = {
 			nodeId,
-			hostName,
+			pcName,
 			ip,
 			online: options.online ?? true,
 			announcements: [],
@@ -104,7 +104,7 @@ class MockLanBus {
 			hostname: 'spcfaculty.local',
 			port: 80,
 			nodeId,
-			hostName,
+			pcName,
 			mdns,
 			probePeer: async (targetIp) => {
 				const target = Array.from(this.nodes.values()).find((n) => n.ip === targetIp);
