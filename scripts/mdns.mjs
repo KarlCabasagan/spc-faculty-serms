@@ -173,7 +173,7 @@ export function getLanIpv4Candidates(interfaces = os.networkInterfaces()) {
 		if (!addrs || VIRTUAL_IFACE_PATTERN.test(interfaceName)) continue;
 		for (const info of addrs) {
 			if (!info || info.internal) continue;
-			if (info.family !== 'IPv4' && info.family !== 4) continue;
+			if (String(info.family) !== 'IPv4' && Number(info.family) !== 4) continue;
 			if (info.address.startsWith('127.') || info.address.startsWith('169.254.')) continue;
 			candidates.push({
 				address: info.address,
@@ -223,6 +223,7 @@ export function buildMdnsAResponse({
 
 	const encodedName = encodeDnsName(hostname);
 	const rrClass = CLASS_IN | (cacheFlush ? 0x8000 : 0);
+	/** @type {Uint8Array[]} */
 	const records = [header];
 
 	for (const { octets } of validIps) {
@@ -273,7 +274,9 @@ export function startMdnsResponder(options = {}) {
 	let isListening = false;
 	let closed = false;
 
-	let resolveReady;
+	/** @type {(port: number) => void} */
+	let resolveReady = () => {};
+	/** @type {Promise<number>} */
 	const ready = new Promise((resolve) => {
 		resolveReady = resolve;
 	});
@@ -388,26 +391,30 @@ export function startMdnsResponder(options = {}) {
 			const ips = Array.from(new Set(getLanIpv4Candidates(getInterfaces()).map((c) => c.address)));
 			if (ips.length > 0) {
 				const goodbye = buildMdnsAResponse({ hostname, ips, ttl: 0 });
-				await new Promise((resolve) => {
-					const timer = setTimeout(resolve, 150);
-					timer.unref?.();
-					socket.send(goodbye, mdnsPort, MDNS_ADDR, () => {
-						clearTimeout(timer);
-						resolve();
-					});
-				});
+				await /** @type {Promise<void>} */ (
+					new Promise((resolve) => {
+						const timer = setTimeout(() => resolve(), 150);
+						timer.unref?.();
+						socket.send(goodbye, mdnsPort, MDNS_ADDR, () => {
+							clearTimeout(timer);
+							resolve();
+						});
+					})
+				);
 			}
 		}
 
 		if (isListening) {
 			isListening = false;
-			await new Promise((resolve) => {
-				try {
-					socket.close(() => resolve());
-				} catch {
-					resolve();
-				}
-			});
+			await /** @type {Promise<void>} */ (
+				new Promise((resolve) => {
+					try {
+						socket.close(() => resolve());
+					} catch {
+						resolve();
+					}
+				})
+			);
 		} else {
 			try {
 				socket.close();
