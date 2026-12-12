@@ -1,0 +1,32 @@
+Option Explicit
+
+Dim fso, shell, scriptDir, repoDir, logsDir, env, cmd, argPort
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
+
+scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
+repoDir = fso.GetParentFolderName(scriptDir)
+logsDir = fso.BuildPath(repoDir, "logs")
+
+If Not fso.FolderExists(logsDir) Then
+  fso.CreateFolder(logsDir)
+End If
+
+argPort = ""
+If WScript.Arguments.Count > 0 Then
+  argPort = Trim(WScript.Arguments(0))
+End If
+
+Set env = shell.Environment("PROCESS")
+If env("HOST") = "" Then env("HOST") = "0.0.0.0"
+If argPort <> "" Then
+  env("PORT") = argPort
+ElseIf env("PORT") = "" Then
+  env("PORT") = "3000"
+End If
+
+shell.CurrentDirectory = repoDir
+cmd = "cmd.exe /c ""node build\index.js >> logs\server.log 2>&1"""
+
+' Window style 0 = hidden (no console window), False = do not block WScript
+shell.Run cmd, 0, False
