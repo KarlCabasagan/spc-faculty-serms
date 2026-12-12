@@ -19,7 +19,9 @@ export const load: PageServerLoad = ({ locals }) => {
 	return {
 		dbHost: config.host,
 		dbPort: config.port,
-		dbName: config.database
+		dbName: config.database,
+		dbTarget: `${config.host}:${config.port} · ${config.database}`,
+		configSource: config.source
 	};
 };
 
