@@ -1,11 +1,15 @@
 import http from 'node:http';
 import process from 'node:process';
+import { startMdnsResponder } from './mdns.mjs';
 
 // Must be set BEFORE dynamically importing ../build/handler.js because
-// @sveltejs/adapter-node reads PROTOCOL_HEADER at module evaluation time.
-// Without this, adapter-node defaults protocol to "https", breaking CSRF and
+// @sveltejs/adapter-node reads PROTOCOL_HEADER / HOST_HEADER at module evaluation time.
+// Without PROTOCOL_HEADER, adapter-node defaults protocol to "https", breaking CSRF and
 // Secure cookies over plain HTTP on the campus LAN.
 process.env.PROTOCOL_HEADER = process.env.PROTOCOL_HEADER || 'x-forwarded-proto';
+if (process.env.TRUST_PROXY === '1') {
+	process.env.HOST_HEADER = process.env.HOST_HEADER || 'x-forwarded-host';
+}
 
 const { handler } = await import('../build/handler.js');
 
@@ -25,12 +29,15 @@ const server = http.createServer((req, res) => {
 	});
 });
 
+let mdns = null;
 let shuttingDown = false;
 function shutdown(signal) {
 	if (shuttingDown) return;
 	shuttingDown = true;
 	server.closeIdleConnections?.();
-	server.close(() => {
+	const stopMdns = mdns ? mdns.close().catch(() => {}) : Promise.resolve();
+	server.close(async () => {
+		await stopMdns;
 		process.emit('sveltekit:shutdown', signal);
 		process.exit(0);
 	});
@@ -45,4 +52,5 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 server.listen({ host, port }, () => {
 	console.log(`Listening on http://${host}:${port}`);
+	mdns = startMdnsResponder({ port });
 });
