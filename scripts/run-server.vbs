@@ -1,12 +1,13 @@
 Option Explicit
 
-Dim fso, shell, scriptDir, repoDir, logsDir, env, cmd, argPort, argDomain
+Dim fso, shell, scriptDir, repoDir, logsDir, supervisorPath, env, cmd, argPort, argDomain, argNodeExe, nodeExe
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
 repoDir = fso.GetParentFolderName(scriptDir)
 logsDir = fso.BuildPath(repoDir, "logs")
+supervisorPath = fso.BuildPath(scriptDir, "supervisor.mjs")
 
 If Not fso.FolderExists(logsDir) Then
   fso.CreateFolder(logsDir)
@@ -20,6 +21,11 @@ End If
 argDomain = ""
 If WScript.Arguments.Count > 1 Then
   argDomain = Trim(WScript.Arguments(1))
+End If
+
+argNodeExe = ""
+If WScript.Arguments.Count > 2 Then
+  argNodeExe = Trim(WScript.Arguments(2))
 End If
 
 Set env = shell.Environment("PROCESS")
@@ -38,8 +44,15 @@ ElseIf env("MDNS_HOSTNAME") = "" Then
   env("MDNS_HOSTNAME") = "spcfaculty.local"
 End If
 
-shell.CurrentDirectory = repoDir
-cmd = "cmd.exe /c ""node scripts\server.mjs >> logs\server.log 2>&1"""
+nodeExe = "node"
+If argNodeExe <> "" And fso.FileExists(argNodeExe) Then
+  nodeExe = argNodeExe
+ElseIf fso.FileExists("C:\Program Files\nodejs\node.exe") Then
+  nodeExe = "C:\Program Files\nodejs\node.exe"
+End If
 
-' Window style 0 = hidden (no console window), False = do not block WScript
-shell.Run cmd, 0, False
+shell.CurrentDirectory = repoDir
+cmd = """" & nodeExe & """ """ & supervisorPath & """"
+
+' Window style 0 = hidden (no console window), True = wait so Task Scheduler tracks supervisor health
+shell.Run cmd, 0, True
