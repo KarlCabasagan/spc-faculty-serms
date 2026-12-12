@@ -2,7 +2,7 @@ declare global {
 	namespace App {
 		// interface Error {}
 		interface Locals {
-			session: import('$lib/server/session').SessionRecord | null;
+			session: import('#lib/server/session').SessionRecord | null;
 		}
 		// interface PageData {}
 		// interface PageState {}
