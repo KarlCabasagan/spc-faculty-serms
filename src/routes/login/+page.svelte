@@ -2,7 +2,6 @@
 	import { enhance, type SubmitFunction } from '$app/forms';
 	import {
 		AlertCircle,
-		Database,
 		Eye,
 		EyeOff,
 		FlaskConical,
@@ -29,8 +28,6 @@
 		}
 	});
 
-	const dbTarget = $derived(data.dbTarget ?? `${data.dbHost}:${data.dbPort} · ${data.dbName}`);
-	const isDefaultTarget = $derived(data.configSource === 'default');
 	const isSubmitting = $derived(submittingLive || submittingDemo);
 
 	const handleLiveSubmit: SubmitFunction = () => {
@@ -83,18 +80,28 @@
 					</div>
 
 					<div class="mt-4 flex flex-wrap items-center gap-2">
-						<span
-							class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-hairline bg-subtle px-2.5 py-1 font-mono text-xs text-ink-secondary tabular-nums"
-							title="Active PostgreSQL target"
-						>
-							<Database class="h-3.5 w-3.5 shrink-0 text-crimson" strokeWidth={2} />
-							<span class="truncate">{dbTarget}</span>
-						</span>
+						{#if data.serverOnline}
+							<span
+								role="status"
+								class="inline-flex items-center gap-2 rounded-full border border-saved-border bg-saved-bg px-2.5 py-1 text-xs font-medium text-saved-fg"
+							>
+								<span class="h-2 w-2 shrink-0 rounded-full bg-saved-fg" aria-hidden="true"></span>
+								<span>Campus Server Online</span>
+							</span>
+						{:else}
+							<span
+								role="status"
+								class="inline-flex items-center gap-2 rounded-full border border-error-border bg-error-bg px-2.5 py-1 text-xs font-medium text-error-fg"
+							>
+								<span class="h-2 w-2 shrink-0 rounded-full bg-error-fg" aria-hidden="true"></span>
+								<span>Campus Server Offline</span>
+							</span>
+						{/if}
 					</div>
 
-					{#if isDefaultTarget}
-						<p class="mt-2 text-xs text-ink-muted">
-							Using default target (<code class="font-mono text-ink-secondary">config/srgb.ini</code> not found).
+					{#if !data.serverOnline}
+						<p class="mt-2 text-xs leading-relaxed text-ink-muted">
+							Campus database is currently unreachable. Connect to campus Wi-Fi or use Demo Workspace below.
 						</p>
 					{/if}
 				</header>

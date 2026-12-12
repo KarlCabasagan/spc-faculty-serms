@@ -1,5 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { loadDatabaseConfig } from '#lib/server/config';
+import { checkDatabaseReachability } from '#lib/server/db-status';
 import { createDemoStore, DEMO_FACULTY, DEMO_TERM } from '#lib/server/demo';
 import { AppDomainError } from '#lib/server/errors';
 import { authenticateLiveFaculty } from '#lib/server/faculty-db';
@@ -11,17 +12,15 @@ import {
 } from '#lib/server/session';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = ({ locals }) => {
+export const load: PageServerLoad = async ({ locals }) => {
 	if (locals.session) {
 		redirect(303, '/');
 	}
 	const config = loadDatabaseConfig();
+	const status = await checkDatabaseReachability(config.host, config.port);
 	return {
-		dbHost: config.host,
-		dbPort: config.port,
-		dbName: config.database,
-		dbTarget: `${config.host}:${config.port} · ${config.database}`,
-		configSource: config.source
+		serverOnline: status.online,
+		checkedAt: status.checkedAt
 	};
 };
 

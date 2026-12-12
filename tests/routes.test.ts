@@ -2,11 +2,21 @@ import type { Cookies, RequestEvent } from '@sveltejs/kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mockAuthenticateLiveFaculty = vi.fn();
+const mockCheckDatabaseReachability = vi.fn();
+
 vi.mock('../src/lib/server/faculty-db', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../src/lib/server/faculty-db')>();
 	return {
 		...actual,
 		authenticateLiveFaculty: (...args: unknown[]) => mockAuthenticateLiveFaculty(...args)
+	};
+});
+
+vi.mock('../src/lib/server/db-status', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../src/lib/server/db-status')>();
+	return {
+		...actual,
+		checkDatabaseReachability: (...args: unknown[]) => mockCheckDatabaseReachability(...args)
 	};
 });
 
@@ -137,9 +147,33 @@ describe('/login and /logout routes', () => {
 
 	it('redirects signed-in users away from /login', async () => {
 		const { session } = await loginDemoAndGetSession();
-		expect(() =>
+		await expect(
 			loginLoad({ locals: { session } } as unknown as Parameters<typeof loginLoad>[0])
-		).toThrow();
+		).rejects.toMatchObject({ status: 303, location: '/' });
+	});
+
+	it('returns serverOnline status on /login without leaking DB host, port, or database name', async () => {
+		mockCheckDatabaseReachability.mockResolvedValueOnce({
+			online: true,
+			checkedAt: '2026-12-12T06:00:00.000Z'
+		});
+
+		const data = await loginLoad({
+			locals: { session: null }
+		} as unknown as Parameters<typeof loginLoad>[0]);
+
+		expect(data).toEqual({
+			serverOnline: true,
+			checkedAt: '2026-12-12T06:00:00.000Z'
+		});
+		const serialized = JSON.stringify(data);
+		expect(serialized).not.toContain('192.168');
+		expect(serialized).not.toContain('5432');
+		expect(serialized).not.toContain('dbHost');
+		expect(serialized).not.toContain('dbPort');
+		expect(serialized).not.toContain('dbName');
+		expect(serialized).not.toContain('dbTarget');
+		expect(serialized).not.toContain('configSource');
 	});
 
 	it('actions.live rejects non-faculty with 403 and never echoes password', async () => {
@@ -292,12 +326,21 @@ describe('scoped faculty API routes', () => {
 		expect(okBody.students[0].grade).toBe('1.25');
 	});
 
-	it('GET /api/health returns 200 ok', async () => {
+	it('GET /api/health returns 200 ok with serverOnline and hides raw DB target', async () => {
+		mockCheckDatabaseReachability.mockResolvedValueOnce({
+			online: false,
+			checkedAt: '2026-12-12T06:00:00.000Z'
+		});
+
 		const res = await getHealth({
 			locals: { session: null }
 		} as unknown as Parameters<typeof getHealth>[0]);
 		expect(res.status).toBe(200);
 		const body = await res.json();
 		expect(body.ok).toBe(true);
+		expect(body.serverOnline).toBe(false);
+		expect('dbHost' in body).toBe(false);
+		expect('dbPort' in body).toBe(false);
+		expect('dbName' in body).toBe(false);
 	});
 });
