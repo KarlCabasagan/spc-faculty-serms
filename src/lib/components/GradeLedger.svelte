@@ -259,7 +259,6 @@
 									<input
 										type="text"
 										inputmode="decimal"
-										maxlength={5}
 										value={student[period.key] ?? ''}
 										data-row-idx={rowIdx}
 										data-col-idx={colIdx}
