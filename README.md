@@ -52,7 +52,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 ```
 
 What this registers:
-- Uses Windows Task Scheduler (`FacultySERMSPortal`) + `scripts\run-server.vbs` (`wscript.exe //B`) to run `node build\index.js` completely **headlessly in the background** (zero open terminal windows on the desktop, survives closing everything, restarts automatically if needed).
+- Uses Windows Task Scheduler (`FacultySERMSPortal`) + `scripts\run-server.vbs` (`wscript.exe //B`) to run `node scripts\server.mjs` completely **headlessly in the background** (zero open terminal windows on the desktop, survives closing everything, restarts automatically if needed).
 - Writes runtime logs to `logs\server.log`.
 - Prints the exact campus LAN URL to bookmark and share with your department colleagues, e.g.:
   ```

@@ -26,7 +26,7 @@ ElseIf env("PORT") = "" Then
 End If
 
 shell.CurrentDirectory = repoDir
-cmd = "cmd.exe /c ""node build\index.js >> logs\server.log 2>&1"""
+cmd = "cmd.exe /c ""node scripts\server.mjs >> logs\server.log 2>&1"""
 
 ' Window style 0 = hidden (no console window), False = do not block WScript
 shell.Run cmd, 0, False

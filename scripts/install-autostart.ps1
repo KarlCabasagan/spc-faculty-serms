@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $vbsPath = Join-Path $PSScriptRoot 'run-server.vbs'
-$buildEntry = Join-Path $repoRoot 'build\index.js'
+$buildEntry = Join-Path $repoRoot 'build\handler.js'
 $logsDir = Join-Path $repoRoot 'logs'
 $taskName = 'FacultySERMSPortal'
 $fwRuleName = "Faculty SERMS Portal (TCP $Port)"
@@ -76,7 +76,7 @@ Register-ScheduledTask `
 
 # Ensure any old standalone instance is stopped before starting fresh
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
-	Where-Object { $_.CommandLine -like "*$repoRoot*build*index.js*" } |
+	Where-Object { $_.CommandLine -like "*$repoRoot*scripts*server.mjs*" -or $_.CommandLine -like "*$repoRoot*build*index.js*" } |
 	ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 [Environment]::SetEnvironmentVariable('PORT', "$Port", 'Process')

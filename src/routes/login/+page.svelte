@@ -156,7 +156,7 @@
 								autocomplete="current-password"
 								required
 								disabled={isSubmitting}
-								placeholder="Enter your PostgreSQL password"
+								placeholder="Enter your password"
 								class="w-full rounded-lg border border-border-strong bg-surface py-2.5 pr-11 pl-9.5 text-sm text-ink placeholder:text-ink-muted focus:border-crimson focus:outline-none focus-visible:ring-2 focus-visible:ring-crimson/20 disabled:cursor-not-allowed disabled:bg-subtle"
 							/>
 							<button

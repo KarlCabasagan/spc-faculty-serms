@@ -20,7 +20,7 @@ if ($task) {
 
 $stoppedCount = 0
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
-	Where-Object { $_.CommandLine -like "*$repoRoot*build*index.js*" -or $_.CommandLine -like '*build\index.js*' } |
+	Where-Object { $_.CommandLine -like "*$repoRoot*scripts*server.mjs*" -or $_.CommandLine -like '*scripts\server.mjs*' -or $_.CommandLine -like "*$repoRoot*build*index.js*" -or $_.CommandLine -like '*build\index.js*' } |
 	ForEach-Object {
 		Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
 		$stoppedCount++
