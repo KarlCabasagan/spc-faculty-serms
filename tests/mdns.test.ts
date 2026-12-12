@@ -1,11 +1,13 @@
 import dgram from 'node:dgram';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+	buildMdnsAQuery,
 	buildMdnsAResponse,
 	CLASS_IN,
 	decodeDnsName,
 	encodeDnsName,
 	getLanIpv4Candidates,
+	parseMdnsAResponse,
 	parseMdnsQuery,
 	selectResponseIps,
 	startMdnsResponder,
@@ -138,6 +140,69 @@ describe('mdns pure DNS & network helpers', () => {
 		// TTL sits 6 bytes before the 4-byte RDATA (2-byte RDLENGTH + 4-byte IP)
 		expect(goodbye.readUInt32BE(goodbye.length - 10)).toBe(0);
 	});
+
+	it('builds mDNS A queries and parses mDNS A-record responses including compressed names and TTL=0', () => {
+		const queryPacket = buildMdnsAQuery({ hostname: 'spcfaculty.local', id: 0x0042, unicast: true });
+		expect(parseMdnsQuery(queryPacket)).toEqual({
+			id: 0x0042,
+			questions: [
+				{
+					name: 'spcfaculty.local',
+					qtype: TYPE_A,
+					qclass: CLASS_IN,
+					unicastRequested: true
+				}
+			]
+		});
+		expect(parseMdnsAResponse(queryPacket)).toBeNull();
+
+		const resp = buildMdnsAResponse({
+			hostname: 'spcfaculty.local',
+			ips: ['192.168.8.45', '10.10.2.20'],
+			ttl: 15,
+			id: 0x0042,
+			cacheFlush: true
+		});
+		expect(parseMdnsAResponse(resp)).toEqual({
+			id: 0x0042,
+			answers: [
+				{ name: 'spcfaculty.local', ttl: 15, cacheFlush: true, ip: '192.168.8.45' },
+				{ name: 'spcfaculty.local', ttl: 15, cacheFlush: true, ip: '10.10.2.20' }
+			]
+		});
+
+		// Compressed answer name + non-A TXT record skipped + TTL=0 goodbye A record
+		const header = Buffer.alloc(12);
+		header.writeUInt16BE(0, 0);
+		header.writeUInt16BE(0x8400, 2);
+		header.writeUInt16BE(1, 4); // qdcount = 1
+		header.writeUInt16BE(2, 6); // ancount = 2
+		const qname = encodeDnsName('spcfaculty.local');
+		const qtail = Buffer.from([0x00, TYPE_A, 0x00, CLASS_IN]);
+		const txtAnswer = Buffer.from([
+			0xc0, 0x0c, // pointer to qname at offset 12
+			0x00, 16, // TYPE_TXT
+			0x00, CLASS_IN,
+			0x00, 0x00, 0x00, 60, // ttl = 60
+			0x00, 0x02, 0x01, 0x61 // rdlength = 2
+		]);
+		const goodbyeAnswer = Buffer.from([
+			0xc0, 0x0c,
+			0x00, TYPE_A,
+			0x80, CLASS_IN, // cacheFlush = true
+			0x00, 0x00, 0x00, 0x00, // ttl = 0
+			0x00, 0x04, 192, 168, 8, 99
+		]);
+		const mixed = Buffer.concat([header, qname, qtail, txtAnswer, goodbyeAnswer]);
+		expect(parseMdnsAResponse(mixed)).toEqual({
+			id: 0,
+			answers: [{ name: 'spcfaculty.local', ttl: 0, cacheFlush: true, ip: '192.168.8.99' }]
+		});
+
+		// Malformed / truncated buffer returns null
+		expect(parseMdnsAResponse(Buffer.alloc(6))).toBeNull();
+		expect(parseMdnsAResponse(mixed.subarray(0, mixed.length - 2))).toBeNull();
+	});
 });
 
 describe('startMdnsResponder live UDP loop', () => {
@@ -213,5 +278,91 @@ describe('startMdnsResponder live UDP loop', () => {
 		expect(response.readUInt16BE(2)).toBe(0x8400);
 		expect(response.readUInt16BE(6)).toBe(1);
 		expect(Array.from(response.subarray(response.length - 4))).toEqual([192, 168, 8, 45]);
+	});
+
+	it('suppresses query replies when inactive, invokes onResponse for incoming responses, and replies once active', async () => {
+		let active = false;
+		const seenResponses: Array<{ answers: Array<{ ip: string; ttl: number }>; fromPort: number }> = [];
+
+		const mdns = startMdnsResponder({
+			hostname: 'spcfaculty.local',
+			port: 80,
+			mdnsPort: 0,
+			bindAddress: '127.0.0.1',
+			multicast: false,
+			announceOnStart: false,
+			isActive: () => active,
+			onResponse: (parsed, rinfo) => {
+				seenResponses.push({ answers: parsed.answers, fromPort: rinfo.port });
+			},
+			logger: { log: () => {}, warn: () => {} },
+			getInterfaces: () =>
+				({
+					'Wi-Fi': [
+						{
+							address: '192.168.8.45',
+							netmask: '255.255.255.0',
+							family: 'IPv4',
+							internal: false,
+							mac: '00:00:00:00:00:00',
+							cidr: '192.168.8.45/24'
+						}
+					]
+				}) as unknown as ReturnType<typeof import('node:os').networkInterfaces>
+		});
+		expect(mdns).not.toBeNull();
+		cleanups.push(() => mdns!.close());
+
+		const assignedPort = await mdns!.ready;
+		expect(assignedPort).toBeGreaterThan(0);
+		expect(mdns!.getLocalIps()).toEqual(['192.168.8.45']);
+		expect(() => mdns!.refreshMemberships()).not.toThrow();
+
+		const client = dgram.createSocket('udp4');
+		cleanups.push(
+			() =>
+				new Promise<void>((resolve) => {
+					try {
+						client.close(() => resolve());
+					} catch {
+						resolve();
+					}
+				})
+		);
+
+		// While inactive, queries must NOT be answered
+		let receivedWhileInactive = false;
+		client.on('message', () => {
+			receivedWhileInactive = true;
+		});
+		client.send(buildMdnsAQuery({ hostname: 'spcfaculty.local', id: 1 }), assignedPort, '127.0.0.1');
+		await new Promise((r) => setTimeout(r, 120));
+		expect(receivedWhileInactive).toBe(false);
+
+		// Incoming DNS response must still be delivered to onResponse while inactive
+		const peerPacket = buildMdnsAResponse({
+			hostname: 'spcfaculty.local',
+			ips: ['192.168.8.88'],
+			ttl: 15
+		});
+		client.send(peerPacket, assignedPort, '127.0.0.1');
+		await new Promise((r) => setTimeout(r, 80));
+		expect(seenResponses).toHaveLength(1);
+		expect(seenResponses[0]?.answers[0]).toMatchObject({
+			ip: '192.168.8.88',
+			ttl: 15
+		});
+
+		// Once active, queries ARE answered
+		active = true;
+		const reply = await new Promise<Buffer>((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('Timed out waiting for active reply')), 1500);
+			client.once('message', (msg) => {
+				clearTimeout(timer);
+				resolve(msg);
+			});
+			client.send(buildMdnsAQuery({ hostname: 'spcfaculty.local', id: 0x7777 }), assignedPort, '127.0.0.1');
+		});
+		expect(parseMdnsAResponse(reply)?.answers[0]?.ip).toBe('192.168.8.45');
 	});
 });

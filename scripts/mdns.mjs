@@ -6,7 +6,7 @@ export const MDNS_PORT = 5353;
 export const TYPE_A = 1;
 export const TYPE_ANY = 255;
 export const CLASS_IN = 1;
-export const DEFAULT_TTL = 120;
+export const DEFAULT_TTL = 15;
 
 const LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const VIRTUAL_IFACE_PATTERN =
@@ -243,6 +243,76 @@ export function buildMdnsAResponse({
 }
 
 /**
+ * Builds an RFC 6762 DNS A-record query packet.
+ * @param {{ hostname: string; id?: number; unicast?: boolean }} params
+ * @returns {Buffer}
+ */
+export function buildMdnsAQuery({ hostname, id = 0, unicast = false }) {
+	const header = Buffer.alloc(12);
+	header.writeUInt16BE(id & 0xffff, 0);
+	header.writeUInt16BE(0, 2); // QR=0 standard query
+	header.writeUInt16BE(1, 4); // QDCOUNT=1
+
+	const qname = encodeDnsName(hostname);
+	const tail = Buffer.alloc(4);
+	tail.writeUInt16BE(TYPE_A, 0);
+	tail.writeUInt16BE(CLASS_IN | (unicast ? 0x8000 : 0), 2);
+	return Buffer.concat([header, qname, tail]);
+}
+
+/**
+ * Parses an incoming mDNS UDP packet as a DNS response, extracting IPv4 A records.
+ * Returns null for queries or malformed/truncated packets.
+ * @param {Buffer} buf
+ * @returns {{ id: number; answers: Array<{ name: string; ttl: number; cacheFlush: boolean; ip: string }> } | null}
+ */
+export function parseMdnsAResponse(buf) {
+	if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+
+	const id = buf.readUInt16BE(0);
+	const flags = buf.readUInt16BE(2);
+	if ((flags & 0x8000) === 0) return null;
+
+	const qdcount = buf.readUInt16BE(4);
+	const ancount = buf.readUInt16BE(6);
+	if (ancount === 0) return null;
+
+	let offset = 12;
+	for (let i = 0; i < qdcount; i += 1) {
+		const decoded = decodeDnsName(buf, offset);
+		if (!decoded || decoded.nextOffset + 4 > buf.length) return null;
+		offset = decoded.nextOffset + 4;
+	}
+
+	/** @type {Array<{ name: string; ttl: number; cacheFlush: boolean; ip: string }>} */
+	const answers = [];
+	for (let i = 0; i < ancount; i += 1) {
+		const decoded = decodeDnsName(buf, offset);
+		if (!decoded || decoded.nextOffset + 10 > buf.length) return null;
+
+		const rrOffset = decoded.nextOffset;
+		const rtype = buf.readUInt16BE(rrOffset);
+		const rawClass = buf.readUInt16BE(rrOffset + 2);
+		const ttl = buf.readUInt32BE(rrOffset + 4);
+		const rdlength = buf.readUInt16BE(rrOffset + 8);
+		const rdataStart = rrOffset + 10;
+		if (rdataStart + rdlength > buf.length) return null;
+
+		if (rtype === TYPE_A && (rawClass & 0x7fff) === CLASS_IN && rdlength === 4) {
+			answers.push({
+				name: decoded.name,
+				ttl,
+				cacheFlush: (rawClass & 0x8000) !== 0,
+				ip: `${buf[rdataStart]}.${buf[rdataStart + 1]}.${buf[rdataStart + 2]}.${buf[rdataStart + 3]}`
+			});
+		}
+		offset = rdataStart + rdlength;
+	}
+
+	return { id, answers };
+}
+
+/**
  * Starts a non-fatal RFC 6762 mDNS responder advertising a `.local` hostname for this PC.
  * @param {{
  *   hostname?: string;
@@ -251,6 +321,10 @@ export function buildMdnsAResponse({
  *   mdnsPort?: number;
  *   bindAddress?: string;
  *   multicast?: boolean;
+ *   ttl?: number;
+ *   announceOnStart?: boolean;
+ *   isActive?: () => boolean;
+ *   onResponse?: ((parsed: { id: number; answers: Array<{ name: string; ttl: number; cacheFlush: boolean; ip: string }> }, rinfo: import('node:dgram').RemoteInfo) => void) | null;
  *   logger?: Pick<Console, 'log' | 'warn'>;
  *   getInterfaces?: () => NodeJS.Dict<os.NetworkInterfaceInfo[]>;
  * }} [options]
@@ -267,12 +341,19 @@ export function startMdnsResponder(options = {}) {
 	const httpPort = Number(options.port ?? 80);
 	const mdnsPort = options.mdnsPort ?? MDNS_PORT;
 	const multicast = options.multicast ?? true;
+	const ttl = Number(options.ttl ?? DEFAULT_TTL);
+	const announceOnStart = options.announceOnStart ?? true;
+	const isActive = options.isActive ?? (() => true);
+	const onResponse = options.onResponse ?? null;
 	const logger = options.logger ?? console;
 	const getInterfaces = options.getInterfaces ?? os.networkInterfaces;
 
 	const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
 	let isListening = false;
 	let closed = false;
+	let defaultMembershipJoined = false;
+	/** @type {Set<string>} */
+	const joinedInterfaces = new Set();
 
 	/** @type {(port: number) => void} */
 	let resolveReady = () => {};
@@ -280,6 +361,140 @@ export function startMdnsResponder(options = {}) {
 	const ready = new Promise((resolve) => {
 		resolveReady = resolve;
 	});
+
+	/**
+	 * @returns {string[]}
+	 */
+	function getLocalIps() {
+		return Array.from(new Set(getLanIpv4Candidates(getInterfaces()).map((c) => c.address)));
+	}
+
+	function refreshMemberships() {
+		if (!isListening || closed || !multicast) return;
+
+		const ips = new Set(getLocalIps());
+		for (const ip of Array.from(joinedInterfaces)) {
+			if (!ips.has(ip)) joinedInterfaces.delete(ip);
+		}
+
+		for (const ip of ips) {
+			if (joinedInterfaces.has(ip)) continue;
+			try {
+				socket.addMembership(MDNS_ADDR, ip);
+				joinedInterfaces.add(ip);
+			} catch {
+				// interface may not support multicast membership
+			}
+		}
+
+		if (joinedInterfaces.size === 0 && !defaultMembershipJoined) {
+			try {
+				socket.addMembership(MDNS_ADDR);
+				defaultMembershipJoined = true;
+			} catch {
+				// non-fatal
+			}
+		}
+	}
+
+	/**
+	 * Sends a multicast packet across every active LAN interface so multi-NIC hosts stay discoverable.
+	 * @param {Buffer} packet
+	 * @returns {Promise<void>}
+	 */
+	function sendMulticast(packet) {
+		if (!isListening || closed) return Promise.resolve();
+		if (!multicast) {
+			const target = options.bindAddress || '127.0.0.1';
+			return new Promise((resolve) => {
+				try {
+					socket.send(packet, mdnsPort, target, () => resolve());
+				} catch {
+					resolve();
+				}
+			});
+		}
+
+		const ips = getLocalIps();
+		if (ips.length === 0) {
+			return new Promise((resolve) => {
+				try {
+					socket.send(packet, mdnsPort, MDNS_ADDR, () => resolve());
+				} catch {
+					resolve();
+				}
+			});
+		}
+
+		return new Promise((resolve) => {
+			let sentAny = false;
+			let pending = 0;
+			const finish = () => {
+				if (pending <= 0) resolve();
+			};
+
+			for (const ip of ips) {
+				try {
+					socket.setMulticastInterface(ip);
+					pending += 1;
+					sentAny = true;
+					socket.send(packet, mdnsPort, MDNS_ADDR, () => {
+						pending -= 1;
+						finish();
+					});
+				} catch {
+					// interface send may fail while coming up
+				}
+			}
+
+			if (!sentAny) {
+				try {
+					socket.send(packet, mdnsPort, MDNS_ADDR, () => resolve());
+				} catch {
+					resolve();
+				}
+			}
+		});
+	}
+
+	/**
+	 * @param {{ unicast?: boolean }} [queryOptions]
+	 * @returns {Promise<void>}
+	 */
+	function sendQuery(queryOptions = {}) {
+		const packet = buildMdnsAQuery({ hostname, unicast: Boolean(queryOptions.unicast) });
+		return sendMulticast(packet);
+	}
+
+	/**
+	 * @param {number} [overrideTtl]
+	 * @returns {Promise<void>}
+	 */
+	function announce(overrideTtl = ttl) {
+		const ips = getLocalIps();
+		if (ips.length === 0) return Promise.resolve();
+		const packet = buildMdnsAResponse({ hostname, ips, ttl: overrideTtl, cacheFlush: true });
+		return sendMulticast(packet);
+	}
+
+	/**
+	 * @returns {Promise<void>}
+	 */
+	function sendGoodbye() {
+		const ips = getLocalIps();
+		if (!isListening || closed || ips.length === 0) return Promise.resolve();
+		const goodbye = buildMdnsAResponse({ hostname, ips, ttl: 0, cacheFlush: true });
+		return /** @type {Promise<void>} */ (
+			new Promise((resolve) => {
+				const timer = setTimeout(() => resolve(), 150);
+				timer.unref?.();
+				void sendMulticast(goodbye).then(() => {
+					clearTimeout(timer);
+					resolve();
+				});
+			})
+		);
+	}
 
 	socket.on('error', (err) => {
 		logger.warn?.(`mDNS responder disabled (${err.message})`);
@@ -297,6 +512,22 @@ export function startMdnsResponder(options = {}) {
 
 	socket.on('message', (msg, rinfo) => {
 		if (closed) return;
+
+		if (Buffer.isBuffer(msg) && msg.length >= 4 && (msg.readUInt16BE(2) & 0x8000) !== 0) {
+			if (onResponse) {
+				const parsed = parseMdnsAResponse(msg);
+				if (parsed) {
+					try {
+						onResponse(parsed, rinfo);
+					} catch {
+						// non-fatal listener error
+					}
+				}
+			}
+			return;
+		}
+
+		if (!isActive()) return;
 		const query = parseMdnsQuery(msg);
 		if (!query) return;
 
@@ -316,7 +547,7 @@ export function startMdnsResponder(options = {}) {
 		const reply = buildMdnsAResponse({
 			hostname,
 			ips,
-			ttl: DEFAULT_TTL,
+			ttl,
 			id: isLegacyUnicast ? query.id : 0,
 			cacheFlush: !isLegacyUnicast
 		});
@@ -341,28 +572,9 @@ export function startMdnsResponder(options = {}) {
 				// ignore socket option failures on restricted interfaces
 			}
 
-			const candidates = getLanIpv4Candidates(getInterfaces());
-			let joined = false;
-			for (const candidate of candidates) {
-				try {
-					socket.addMembership(MDNS_ADDR, candidate.address);
-					joined = true;
-				} catch {
-					// interface may not support multicast membership
-				}
-			}
-			if (!joined) {
-				try {
-					socket.addMembership(MDNS_ADDR);
-				} catch {
-					// non-fatal
-				}
-			}
-
-			const ips = Array.from(new Set(candidates.map((c) => c.address)));
-			if (ips.length > 0) {
-				const announce = buildMdnsAResponse({ hostname, ips, ttl: DEFAULT_TTL });
-				socket.send(announce, mdnsPort, MDNS_ADDR, () => {});
+			refreshMemberships();
+			if (announceOnStart && isActive()) {
+				void announce(ttl);
 			}
 		}
 
@@ -385,12 +597,13 @@ export function startMdnsResponder(options = {}) {
 
 	async function close() {
 		if (closed) return;
+		const wasActive = isActive();
 		closed = true;
 
-		if (isListening && multicast) {
-			const ips = Array.from(new Set(getLanIpv4Candidates(getInterfaces()).map((c) => c.address)));
+		if (isListening && multicast && wasActive) {
+			const ips = getLocalIps();
 			if (ips.length > 0) {
-				const goodbye = buildMdnsAResponse({ hostname, ips, ttl: 0 });
+				const goodbye = buildMdnsAResponse({ hostname, ips, ttl: 0, cacheFlush: true });
 				await /** @type {Promise<void>} */ (
 					new Promise((resolve) => {
 						const timer = setTimeout(() => resolve(), 150);
@@ -428,6 +641,11 @@ export function startMdnsResponder(options = {}) {
 		hostname,
 		socket,
 		ready,
+		getLocalIps,
+		refreshMemberships,
+		sendQuery,
+		announce,
+		sendGoodbye,
 		close
 	};
 }
