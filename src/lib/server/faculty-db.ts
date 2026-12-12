@@ -212,10 +212,10 @@ export async function getAssignedClasses(session: SessionRecord): Promise<Assign
 			             )
 			        )::int AS graded_complete
 			 FROM srgb.semsubject ss
-			 JOIN srgb.subject subj ON subj.subjcode = ss.subjcode
+			 JOIN srgb.subject subj ON trim(subj.subjcode) = trim(ss.subjcode)
 			 LEFT JOIN srgb.registration r
-			   ON r.sy = ss.sy AND r.sem = ss.sem AND r.subjcode = ss.subjcode AND r.section = ss.section
-			 WHERE ss.sy = $1 AND ss.sem = $2 AND ss.facultyid = $3
+			   ON r.sy = ss.sy AND r.sem = ss.sem AND trim(r.subjcode) = trim(ss.subjcode) AND trim(r.section) = trim(ss.section)
+			 WHERE ss.sy = $1 AND ss.sem = $2 AND trim(ss.facultyid) = trim($3)
 			 GROUP BY ss.subjcode, subj.subjdesc, subj.subjcredit, ss.section, ss.days, ss.time, ss.room, ss.maxstud
 			 ORDER BY ss.subjcode, ss.section`,
 			[session.term.sy, session.term.sem, session.faculty.id]
@@ -272,11 +272,11 @@ export async function getClassRoster(
 			        r.prelim1, r.prelim2, r.prelim3, r.prelim4, r.grade, r.remarks
 			 FROM srgb.semsubject ss
 			 JOIN srgb.registration r
-			   ON r.sy = ss.sy AND r.sem = ss.sem AND r.subjcode = ss.subjcode AND r.section = ss.section
-			 JOIN srgb.student s ON s.studid = r.studid
+			   ON r.sy = ss.sy AND r.sem = ss.sem AND trim(r.subjcode) = trim(ss.subjcode) AND trim(r.section) = trim(ss.section)
+			 JOIN srgb.student s ON trim(s.studid) = trim(r.studid)
 			 LEFT JOIN srgb.semstudent ss2
-			   ON ss2.sy = r.sy AND ss2.sem = r.sem AND ss2.studid = r.studid
-			 LEFT JOIN srgb.program p ON p.progcode = ss2.studmajor
+			   ON ss2.sy = r.sy AND ss2.sem = r.sem AND trim(ss2.studid) = trim(r.studid)
+			 LEFT JOIN srgb.program p ON trim(p.progcode) = trim(ss2.studmajor)
 			 WHERE ss.sy = $1 AND ss.sem = $2 AND trim(ss.facultyid) = trim($3)
 			   AND trim(ss.subjcode) = trim($4) AND trim(ss.section) = trim($5)
 			 ORDER BY s.studlastname, s.studfirstname`,
