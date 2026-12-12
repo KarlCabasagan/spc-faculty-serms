@@ -132,6 +132,17 @@ select {
 	animation: modal-panel-in 180ms var(--ease-crisp) forwards;
 }
 
+@keyframes cell-paste-flash {
+	0% {
+		background-color: var(--color-crimson-tint);
+		border-color: var(--color-crimson);
+	}
+}
+
+.cell-paste-flash {
+	animation: cell-paste-flash 850ms var(--ease-crisp);
+}
+
 @media (prefers-reduced-motion: reduce) {
 	*,
 	*::before,

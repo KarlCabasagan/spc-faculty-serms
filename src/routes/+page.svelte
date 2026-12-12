@@ -6,6 +6,7 @@
 	import TopBar from '#lib/components/TopBar.svelte';
 	import UnsavedSwitchModal from '#lib/components/UnsavedSwitchModal.svelte';
 	import { computeDirtyRows, GRADE_PERIODS, validateGradeValue } from '#lib/grades';
+	import type { GradeCellPatch } from '#lib/grade-paste';
 	import type {
 		AssignedClass,
 		BatchSaveResponse,
@@ -55,6 +56,16 @@
 	let signingOut = $state(false);
 	let logoutFormEl = $state<HTMLFormElement | null>(null);
 
+	interface PasteUndoEntry {
+		previousValues: GradeCellPatch[];
+		appliedCount: number;
+		pastedCellKeys: string[];
+	}
+
+	let pasteUndoStack = $state<PasteUndoEntry[]>([]);
+	let canShortcutUndo = $state(false);
+	let ledgerResetToken = $state(0);
+
 	const activeClass = $derived(classes.find((c) => classKey(c) === activeClassKey) ?? null);
 	const dirtyRows = $derived(computeDirtyRows(baselineStudents, draftStudents));
 
@@ -88,6 +99,7 @@
 
 	function handleCellChange(studentId: string, period: GradePeriodKey, value: string) {
 		savedNotice = null;
+		canShortcutUndo = false;
 		const idx = draftStudents.findIndex((s) => s.id === studentId);
 		if (idx === -1) return;
 		const nextVal = value === '' ? undefined : value;
@@ -97,7 +109,49 @@
 		};
 	}
 
+	function applyPatchesToDraft(patches: GradeCellPatch[]) {
+		if (patches.length === 0) return;
+		const byStudent = new Map<string, Partial<Record<GradePeriodKey, string | undefined>>>();
+		for (const patch of patches) {
+			let record = byStudent.get(patch.studentId);
+			if (!record) {
+				record = {};
+				byStudent.set(patch.studentId, record);
+			}
+			record[patch.period] = patch.value === '' ? undefined : patch.value;
+		}
+		draftStudents = draftStudents.map((student) => {
+			const updates = byStudent.get(student.id);
+			return updates ? { ...student, ...updates } : student;
+		});
+	}
+
+	function handleBatchCellChange(patches: GradeCellPatch[], undoEntry?: PasteUndoEntry) {
+		savedNotice = null;
+		applyPatchesToDraft(patches);
+		if (undoEntry && undoEntry.previousValues.length > 0) {
+			pasteUndoStack = [...pasteUndoStack.slice(-9), undoEntry];
+			canShortcutUndo = true;
+		} else {
+			canShortcutUndo = false;
+		}
+	}
+
+	function handleUndoPaste(): { restoredCount: number; restoredKeys: string[] } | null {
+		const top = pasteUndoStack[pasteUndoStack.length - 1];
+		if (!top) return null;
+		pasteUndoStack = pasteUndoStack.slice(0, -1);
+		savedNotice = null;
+		applyPatchesToDraft(top.previousValues);
+		canShortcutUndo = pasteUndoStack.length > 0;
+		return {
+			restoredCount: top.previousValues.length,
+			restoredKeys: top.previousValues.map((patch) => `${patch.studentId}::${patch.period}`)
+		};
+	}
+
 	function handleRevertCell(studentId: string, period: GradePeriodKey) {
+		canShortcutUndo = false;
 		const orig = baselineStudents.find((s) => s.id === studentId);
 		const idx = draftStudents.findIndex((s) => s.id === studentId);
 		if (!orig || idx === -1) return;
@@ -110,6 +164,9 @@
 	function handleDiscardAll() {
 		draftStudents = cloneRoster(baselineStudents);
 		saveError = null;
+		pasteUndoStack = [];
+		canShortcutUndo = false;
+		ledgerResetToken += 1;
 	}
 
 	async function loadClassRoster(target: AssignedClass) {
@@ -141,6 +198,9 @@
 			baselineStudents = cloneRoster(payload.students);
 			draftStudents = cloneRoster(payload.students);
 			searchQuery = '';
+			pasteUndoStack = [];
+			canShortcutUndo = false;
+			ledgerResetToken += 1;
 		} catch (error) {
 			loadError =
 				error instanceof Error ? error.message : 'Unable to load the selected section.';
@@ -177,6 +237,9 @@
 		if (!action) return;
 
 		draftStudents = cloneRoster(baselineStudents);
+		pasteUndoStack = [];
+		canShortcutUndo = false;
+		ledgerResetToken += 1;
 		if (action.type === 'logout') {
 			performLogout();
 		} else {
@@ -243,6 +306,9 @@
 
 			baselineStudents = mergeUpdated(baselineStudents);
 			draftStudents = mergeUpdated(draftStudents);
+			pasteUndoStack = [];
+			canShortcutUndo = false;
+			ledgerResetToken += 1;
 
 			const completeCount = baselineStudents.filter(isStudentGradedComplete).length;
 			classes = classes.map((cls) =>
@@ -346,8 +412,13 @@
 				{draftStudents}
 				{searchQuery}
 				{loadingRoster}
+				canUndoPaste={pasteUndoStack.length > 0}
+				{canShortcutUndo}
+				resetToken={ledgerResetToken}
 				onSearchChange={(v) => (searchQuery = v)}
 				onCellChange={handleCellChange}
+				onBatchCellChange={handleBatchCellChange}
+				onUndoPaste={handleUndoPaste}
 				onRevertCell={handleRevertCell}
 			/>
 		{:else}
