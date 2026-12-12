@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-	[int]$Port = 3000,
+	[int]$Port = 80,
+	[string]$LocalDomain = 'spcfaculty.local',
+	[switch]$NoMdns,
 	[switch]$AtStartup
 )
 
@@ -12,9 +14,46 @@ $buildEntry = Join-Path $repoRoot 'build\handler.js'
 $logsDir = Join-Path $repoRoot 'logs'
 $taskName = 'FacultySERMSPortal'
 $fwRuleName = "Faculty SERMS Portal (TCP $Port)"
+$mdnsFwRuleName = 'Faculty SERMS Portal (mDNS UDP 5353)'
+
+if (-not $NoMdns) {
+	$LocalDomain = $LocalDomain.Trim().TrimEnd('.').ToLowerInvariant()
+	if (-not $LocalDomain) {
+		$LocalDomain = 'spcfaculty.local'
+	} elseif (-not $LocalDomain.EndsWith('.local')) {
+		$LocalDomain = "$LocalDomain.local"
+	}
+	if ($LocalDomain -notmatch '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$') {
+		throw "Invalid LocalDomain '$LocalDomain'. Use letters, digits, hyphens, and '.local' (e.g. spcfaculty.local)."
+	}
+}
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 	throw 'Node.js is not installed or not on PATH. Install Node.js LTS first.'
+}
+
+$ownNodePids = @(
+	Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
+		Where-Object { $_.CommandLine -like "*$repoRoot*scripts*server.mjs*" -or $_.CommandLine -like "*$repoRoot*build*index.js*" } |
+		Select-Object -ExpandProperty ProcessId
+)
+
+$foreignListeners = @(
+	Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+		Where-Object { $ownNodePids -notcontains $_.OwningProcess } |
+		Select-Object -ExpandProperty OwningProcess -Unique
+)
+
+if ($foreignListeners.Count -gt 0) {
+	$blockerSummary = ($foreignListeners | ForEach-Object {
+		$procId = $_
+		$proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+		$hint = if ($procId -eq 4) { ' (System / IIS / HTTP.sys / SQL Reporting Services)' } else { '' }
+		if ($proc) { "$($proc.ProcessName) [PID $procId]$hint" } else { "PID $procId$hint" }
+	}) -join ', '
+	Write-Warning "Port $Port is already in use by: $blockerSummary"
+	Write-Host "Free port $Port or run with a fallback port: .\scripts\install-autostart.ps1 -Port 3000" -ForegroundColor Yellow
+	throw "Port $Port is unavailable because another process is listening on it."
 }
 
 if (-not (Test-Path (Join-Path $repoRoot 'config\srgb.ini'))) {
@@ -44,8 +83,9 @@ $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIde
 	[Security.Principal.WindowsBuiltInRole]::Administrator
 )
 
+$mdnsArg = if ($NoMdns) { 'off' } else { $LocalDomain }
 $wscriptPath = Join-Path $env:WINDIR 'System32\wscript.exe'
-$action = New-ScheduledTaskAction -Execute $wscriptPath -Argument "//B //Nologo `"$vbsPath`" $Port" -WorkingDirectory $repoRoot
+$action = New-ScheduledTaskAction -Execute $wscriptPath -Argument "//B //Nologo `"$vbsPath`" $Port $mdnsArg" -WorkingDirectory $repoRoot
 
 if ($AtStartup -or $isAdmin) {
 	$trigger = New-ScheduledTaskTrigger -AtStartup
@@ -75,11 +115,10 @@ Register-ScheduledTask `
 	-Force | Out-Null
 
 # Ensure any old standalone instance is stopped before starting fresh
-Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
-	Where-Object { $_.CommandLine -like "*$repoRoot*scripts*server.mjs*" -or $_.CommandLine -like "*$repoRoot*build*index.js*" } |
-	ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+foreach ($oldPid in $ownNodePids) {
+	Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
+}
 
-[Environment]::SetEnvironmentVariable('PORT', "$Port", 'Process')
 Start-ScheduledTask -TaskName $taskName
 
 if ($isAdmin) {
@@ -94,20 +133,37 @@ if ($isAdmin) {
 			-Profile Private,Domain | Out-Null
 		Write-Host "Added Windows Firewall inbound rule: $fwRuleName"
 	}
+
+	if (-not $NoMdns) {
+		$existingMdnsRule = Get-NetFirewallRule -DisplayName $mdnsFwRuleName -ErrorAction SilentlyContinue
+		if (-not $existingMdnsRule) {
+			New-NetFirewallRule `
+				-DisplayName $mdnsFwRuleName `
+				-Direction Inbound `
+				-Protocol UDP `
+				-LocalPort 5353 `
+				-Action Allow `
+				-Profile Private,Domain | Out-Null
+			Write-Host "Added Windows Firewall inbound rule: $mdnsFwRuleName"
+		}
+	}
 } else {
 	Write-Host ''
-	Write-Host 'Note: Not running as Administrator, so the Windows Firewall rule was skipped.' -ForegroundColor Yellow
-	Write-Host 'If colleagues on campus Wi-Fi cannot connect, run this once in an Administrator PowerShell:' -ForegroundColor Yellow
+	Write-Host 'Note: Not running as Administrator, so the Windows Firewall rules were skipped.' -ForegroundColor Yellow
+	Write-Host 'If colleagues on campus Wi-Fi cannot connect, run these once in an Administrator PowerShell:' -ForegroundColor Yellow
 	Write-Host "  New-NetFirewallRule -DisplayName `"$fwRuleName`" -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Private,Domain" -ForegroundColor Cyan
+	if (-not $NoMdns) {
+		Write-Host "  New-NetFirewallRule -DisplayName `"$mdnsFwRuleName`" -Direction Inbound -Protocol UDP -LocalPort 5353 -Action Allow -Profile Private,Domain" -ForegroundColor Cyan
+	}
 }
 
-$healthy = $false
+$healthResponse = $null
 for ($i = 0; $i -lt 20; $i++) {
 	Start-Sleep -Milliseconds 500
 	try {
-		$resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/health" -UseBasicParsing -TimeoutSec 2
-		if ($resp.StatusCode -eq 200) {
-			$healthy = $true
+		$resp = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/health" -TimeoutSec 2
+		if ($resp.ok) {
+			$healthResponse = $resp
 			break
 		}
 	} catch {
@@ -125,19 +181,27 @@ $lanIps = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
 	} |
 	Select-Object -ExpandProperty IPAddress -Unique
 
+$portSuffix = if ($Port -eq 80) { '' } else { ":$Port" }
+
 Write-Host ''
 Write-Host "Scheduled Task '$taskName' installed ($triggerLabel)." -ForegroundColor Green
-if ($healthy) {
-	Write-Host "Server is running headlessly and healthy on port $Port." -ForegroundColor Green
+if ($healthResponse) {
+	$dbState = if ($healthResponse.serverOnline) { 'Campus Server Online' } else { 'Campus Server Offline' }
+	Write-Host "Portal is running headlessly on port $Port ($dbState)." -ForegroundColor Green
 } else {
 	Write-Warning "Task started, but /api/health did not respond within 10s. Check $logsDir\server.log."
 }
 
+if (-not $NoMdns) {
+	Write-Host 'Share this campus local domain link with fellow faculty:'
+	Write-Host "  http://$LocalDomain$portSuffix" -ForegroundColor Cyan
+}
+
 if ($lanIps) {
-	Write-Host 'Share this campus LAN link with fellow faculty:'
+	Write-Host 'Campus LAN IP fallback URL(s):'
 	foreach ($ip in $lanIps) {
-		Write-Host "  http://$ip`:$Port" -ForegroundColor Cyan
+		Write-Host "  http://$ip$portSuffix" -ForegroundColor Cyan
 	}
 } else {
-	Write-Host "Local URL: http://localhost`:$Port"
+	Write-Host "Local URL: http://localhost$portSuffix"
 }

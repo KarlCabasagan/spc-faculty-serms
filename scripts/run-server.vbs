@@ -1,6 +1,6 @@
 Option Explicit
 
-Dim fso, shell, scriptDir, repoDir, logsDir, env, cmd, argPort
+Dim fso, shell, scriptDir, repoDir, logsDir, env, cmd, argPort, argDomain
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 
@@ -17,12 +17,25 @@ If WScript.Arguments.Count > 0 Then
   argPort = Trim(WScript.Arguments(0))
 End If
 
+argDomain = ""
+If WScript.Arguments.Count > 1 Then
+  argDomain = Trim(WScript.Arguments(1))
+End If
+
 Set env = shell.Environment("PROCESS")
 If env("HOST") = "" Then env("HOST") = "0.0.0.0"
 If argPort <> "" Then
   env("PORT") = argPort
 ElseIf env("PORT") = "" Then
-  env("PORT") = "3000"
+  env("PORT") = "80"
+End If
+
+If LCase(argDomain) = "off" Or LCase(argDomain) = "none" Then
+  env("MDNS_ENABLED") = "0"
+ElseIf argDomain <> "" Then
+  env("MDNS_HOSTNAME") = argDomain
+ElseIf env("MDNS_HOSTNAME") = "" Then
+  env("MDNS_HOSTNAME") = "spcfaculty.local"
 End If
 
 shell.CurrentDirectory = repoDir

@@ -44,25 +44,41 @@ pnpm build
 ```
 
 ### 3. Install Silent Background Auto-Start (No Console Window)
-Open **PowerShell as Administrator** in `C:\Apps\faculty-serms` (running as Administrator lets the task start on Windows boot before anyone logs in and opens port `3000` on the Private/Domain firewall automatically):
+Open **PowerShell as Administrator** in `C:\Apps\faculty-serms` (running as Administrator lets the task start on Windows boot before anyone logs in, binds Port `80`, and opens TCP `80` + mDNS UDP `5353` on the Private/Domain firewall automatically):
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
 .\scripts\install-autostart.ps1
 ```
 
+If Port `80` is already used on that PC (for example by IIS or SQL Reporting Services), use Port `3000` as a fallback:
+
+```powershell
+.\scripts\install-autostart.ps1 -Port 3000
+```
+
 What this registers:
 - Uses Windows Task Scheduler (`FacultySERMSPortal`) + `scripts\run-server.vbs` (`wscript.exe //B`) to run `node scripts\server.mjs` completely **headlessly in the background** (zero open terminal windows on the desktop, survives closing everything, restarts automatically if needed).
+- Automatically runs an **mDNS responder** (`scripts\mdns.mjs`) on UDP `5353` advertising **`http://spcfaculty.local`** on the campus LAN — colleagues type **`http://spcfaculty.local`** with no `:3000` and no setup on their laptops/phones, and the address immediately goes offline whenever the department PC is shut down.
 - Writes runtime logs to `logs\server.log`.
-- Prints the exact campus LAN URL to bookmark and share with your department colleagues, e.g.:
+- Prints both the local domain URL and the campus LAN IP fallback URL, e.g.:
   ```
-  http://192.168.8.45:3000
+  http://spcfaculty.local
   ```
 
-> **Tip:** Ask your IT office (or check your router/DHCP settings) to reserve a static LAN IP for that department PC so the URL (`http://192.168.8.45:3000`) never changes after a reboot. Also set Windows Power Options to **Never sleep** while plugged in.
+> **Tip:** Ask your IT office (or check your router/DHCP settings) to reserve a static LAN IP for that department PC so its IP never changes after a reboot. Also set Windows Power Options to **Never sleep** while plugged in.
 
-### 4. Check Status, Logs, or Uninstall
+### 4. Optional: Campus-Only Custom Domain (`http://spcfaculty.com`)
+You do **not** need to buy `spcfaculty.com`. Because browsers ask the campus router/IT DNS server for `.com` names, you have two free ways to use a clean campus-only name while keeping the department PC as the host:
+
+- **Zero IT/router access (automatic):** Use **`http://spcfaculty.local`**. It is built into `scripts\server.mjs` and works directly on campus Wi-Fi/LAN devices on the same subnet; it stops working the moment the department PC turns off.
+- **With School IT / Department Router access (`http://spcfaculty.com`):** Reserve a static LAN IP for the department PC (e.g. `192.168.8.45`), keep the portal on Port `80`, and add one static local DNS `A` record on the campus router or Windows DNS server pointing `spcfaculty.com` → `192.168.8.45`:
+  - **MikroTik RouterOS:** `/ip dns static add name=spcfaculty.com address=192.168.8.45`
+  - **Windows Server DNS:** Add a Forward Lookup Zone for `spcfaculty.com` with an `@` (blank) `A` record pointing to `192.168.8.45`.
+  - **Browser Secure DNS (DoH) note:** If a colleague's Chrome/Edge has *Use secure DNS* set to a public resolver (like Google/Cloudflare DoH), it can bypass the campus router's local `spcfaculty.com` override; switching browser Secure DNS to *With your current service provider* (or using `http://spcfaculty.local`) resolves it locally.
+
+### 5. Check Status, Logs, or Uninstall
 ```powershell
-.\scripts\status.ps1               # Shows task status, /api/health, LAN URL, and recent logs
+.\scripts\status.ps1               # Shows task status, /api/health, local domain, LAN URL, and recent logs
 .\scripts\uninstall-autostart.ps1  # Stops the background server and removes the scheduled task
 ```

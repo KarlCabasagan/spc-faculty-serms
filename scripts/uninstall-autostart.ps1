@@ -1,13 +1,12 @@
 [CmdletBinding()]
 param(
-	[int]$Port = 3000
+	[int]$Port = 80
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $taskName = 'FacultySERMSPortal'
-$fwRuleName = "Faculty SERMS Portal (TCP $Port)"
 
 $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 if ($task) {
@@ -31,5 +30,6 @@ $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIde
 	[Security.Principal.WindowsBuiltInRole]::Administrator
 )
 if ($isAdmin) {
-	Get-NetFirewallRule -DisplayName $fwRuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+	Get-NetFirewallRule -DisplayName 'Faculty SERMS Portal (*)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+	Get-NetFirewallRule -DisplayName "Faculty SERMS Portal (TCP $Port)" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }
