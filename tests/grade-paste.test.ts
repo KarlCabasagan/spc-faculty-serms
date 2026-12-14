@@ -174,6 +174,13 @@ describe('normalizePastedGradeCell', () => {
 		}
 	});
 
+	it('normalizes case-insensitive FA to uppercase FA while still rejecting other status codes', () => {
+		expect(normalizePastedGradeCell('FA')).toEqual({ kind: 'valid', value: 'FA' });
+		expect(normalizePastedGradeCell('fa')).toEqual({ kind: 'valid', value: 'FA' });
+		expect(normalizePastedGradeCell(' Fa ')).toEqual({ kind: 'valid', value: 'FA' });
+		expect(normalizePastedGradeCell('FA%')).toEqual({ kind: 'invalid', raw: 'FA%' });
+	});
+
 	it('rejects non-numeric status codes, negatives, and out-of-range numbers', () => {
 		for (const raw of ['INC', 'N/A', '-', '—', '-1.5', 'Prelim', '2024-0001', '20240001', '1000']) {
 			expect(normalizePastedGradeCell(raw)).toEqual({ kind: 'invalid', raw });
@@ -357,6 +364,31 @@ describe('planGradePaste', () => {
 			{ studentId: '2024-0003', period: 'final', value: '2.25' },
 			{ studentId: '2024-0004', period: 'prefinal', value: '2.75' },
 			{ studentId: '2024-0004', period: 'final', value: '3.00' }
+		]);
+		expect(plan.skippedLockedCount).toBe(0);
+	});
+
+	it('skips locked cells without patching or reporting them as invalid, and supports FA paste', () => {
+		const plan = planGradePaste({
+			matrix: [
+				['1.25', 'fa', '1.75', '2.00'],
+				['INC', '1.50', '2.25', '2.50']
+			],
+			visibleStudents: SAMPLE_STUDENTS,
+			startRow: 0,
+			startCol: 0,
+			isCellLocked: (student, period) =>
+				student.id === '2024-0001' && (period === 'prelim' || period === 'prefinal')
+		});
+
+		expect(plan.skippedLockedCount).toBe(2);
+		expect(plan.skippedInvalid).toEqual([{ rowOffset: 1, colOffset: 0, raw: 'INC' }]);
+		expect(plan.patches).toEqual([
+			{ studentId: '2024-0001', period: 'midterm', value: 'FA' },
+			{ studentId: '2024-0001', period: 'final', value: '2.00' },
+			{ studentId: '2024-0002', period: 'midterm', value: '1.50' },
+			{ studentId: '2024-0002', period: 'prefinal', value: '2.25' },
+			{ studentId: '2024-0002', period: 'final', value: '2.50' }
 		]);
 	});
 });

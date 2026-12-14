@@ -22,6 +22,7 @@ export interface GradePastePlan {
 	appliedColCount: number;
 	skippedHeaderRow: boolean;
 	skippedInvalid: SkippedPasteCell[];
+	skippedLockedCount: number;
 	overflowRowCount: number;
 	overflowColCount: number;
 }
@@ -264,14 +265,21 @@ export function normalizePastedGradeCell(raw: string): NormalizedGradeCell {
 		return { kind: 'empty' };
 	}
 
-	const withoutPercent = cleaned.replace(/\s*%$/, '').trim();
+	if (cleaned.toUpperCase() === 'FA') {
+		return { kind: 'valid', value: 'FA' };
+	}
+
+	const hasPercent = /\s*%$/.test(cleaned);
+	const withoutPercent = hasPercent ? cleaned.replace(/\s*%$/, '').trim() : cleaned;
 	if (withoutPercent === '') {
 		return { kind: 'invalid', raw: cleaned };
 	}
 
-	const direct = validateGradeValue(withoutPercent);
-	if (direct.ok && direct.value !== null) {
-		return { kind: 'valid', value: direct.value };
+	if (!hasPercent || /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(withoutPercent)) {
+		const direct = validateGradeValue(withoutPercent);
+		if (direct.ok && direct.value !== null) {
+			return { kind: 'valid', value: direct.value };
+		}
 	}
 
 	if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(withoutPercent)) {
@@ -366,12 +374,14 @@ export function planGradePaste({
 	matrix,
 	visibleStudents,
 	startRow,
-	startCol
+	startCol,
+	isCellLocked
 }: {
 	matrix: string[][];
 	visibleStudents: RosterStudent[];
 	startRow: number;
 	startCol: number;
+	isCellLocked?: (student: RosterStudent, period: GradePeriodKey) => boolean;
 }): GradePastePlan {
 	if (matrix.length === 0 || visibleStudents.length === 0) {
 		return {
@@ -383,6 +393,7 @@ export function planGradePaste({
 			appliedColCount: 0,
 			skippedHeaderRow: false,
 			skippedInvalid: [],
+			skippedLockedCount: 0,
 			overflowRowCount: 0,
 			overflowColCount: 0
 		};
@@ -397,6 +408,7 @@ export function planGradePaste({
 	const patches: GradeCellPatch[] = [];
 	const previousValues: GradeCellPatch[] = [];
 	const skippedInvalid: SkippedPasteCell[] = [];
+	let skippedLockedCount = 0;
 	let clearedCount = 0;
 	let appliedRowCount = 0;
 	let appliedColCount = 0;
@@ -429,6 +441,11 @@ export function planGradePaste({
 
 			const period = GRADE_PERIODS[startCol + c]?.key;
 			if (!period) continue;
+
+			if (isCellLocked?.(student, period)) {
+				skippedLockedCount += 1;
+				continue;
+			}
 
 			if (normalized.kind === 'invalid') {
 				skippedInvalid.push({ rowOffset: r, colOffset: c, raw: normalized.raw });
@@ -471,6 +488,7 @@ export function planGradePaste({
 		appliedColCount,
 		skippedHeaderRow,
 		skippedInvalid,
+		skippedLockedCount,
 		overflowRowCount,
 		overflowColCount
 	};
