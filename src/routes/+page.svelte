@@ -1,16 +1,24 @@
 <script lang="ts">
 	import { AlertCircle, CheckCircle2, RotateCcw, Save } from '@lucide/svelte';
 	import GradeLedger from '#lib/components/GradeLedger.svelte';
+	import GradeSheetPrintModal from '#lib/components/GradeSheetPrintModal.svelte';
+	import LockConfirmModal from '#lib/components/LockConfirmModal.svelte';
 	import SaveConfirmModal from '#lib/components/SaveConfirmModal.svelte';
 	import SubjectRail from '#lib/components/SubjectRail.svelte';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import UnsavedSwitchModal from '#lib/components/UnsavedSwitchModal.svelte';
+	import { buildClassGradesXlsx, buildExcelFilename } from '#lib/excel-export';
 	import { computeDirtyRows, GRADE_PERIODS, validateGradeValue } from '#lib/grades';
 	import type { GradeCellPatch } from '#lib/grade-paste';
 	import type {
 		AssignedClass,
 		BatchSaveResponse,
 		GradePeriodKey,
+		GradeSheetMode,
+		GradeSheetPayload,
+		GradeSheetScope,
+		LockScope,
+		LockSectionResponse,
 		RosterStudent
 	} from '#lib/types';
 	import type { PageData } from './$types';
@@ -50,6 +58,18 @@
 	let savingGrades = $state(false);
 	let saveError = $state<string | null>(null);
 
+	let showGradeSheetModal = $state(false);
+	let gradeSheetMode = $state<GradeSheetMode>('raw');
+	let gradeSheetScope = $state<GradeSheetScope>('all');
+	let gradeSheetPayload = $state<GradeSheetPayload | null>(null);
+	let loadingGradeSheet = $state(false);
+	let gradeSheetError = $state<string | null>(null);
+	let gradeSheetRequestSeq = 0;
+
+	let lockModalScope = $state<LockScope | null>(null);
+	let lockingGrades = $state(false);
+	let lockError = $state<string | null>(null);
+
 	let pendingGuard = $state<
 		{ type: 'switch'; target: AssignedClass } | { type: 'logout' } | null
 	>(null);
@@ -62,6 +82,9 @@
 
 	const activeClass = $derived(classes.find((c) => classKey(c) === activeClassKey) ?? null);
 	const dirtyRows = $derived(computeDirtyRows(baselineStudents, draftStudents));
+	const graduatingStudentCount = $derived(
+		baselineStudents.filter((student) => Boolean(student.graduating)).length
+	);
 
 	const invalidCellCount = $derived.by(() => {
 		let count = 0;
@@ -100,6 +123,18 @@
 		draftStudents[idx] = {
 			...draftStudents[idx],
 			[period]: nextVal
+		};
+	}
+
+	function handleRemarkChange(studentId: string, value: string) {
+		savedNotice = null;
+		canShortcutUndo = false;
+		const idx = draftStudents.findIndex((s) => s.id === studentId);
+		if (idx === -1) return;
+		const nextVal = value === '' ? undefined : value;
+		draftStudents[idx] = {
+			...draftStudents[idx],
+			remark: nextVal
 		};
 	}
 
@@ -155,6 +190,17 @@
 		};
 	}
 
+	function handleRevertRemark(studentId: string) {
+		canShortcutUndo = false;
+		const orig = baselineStudents.find((s) => s.id === studentId);
+		const idx = draftStudents.findIndex((s) => s.id === studentId);
+		if (!orig || idx === -1) return;
+		draftStudents[idx] = {
+			...draftStudents[idx],
+			remark: orig.remark
+		};
+	}
+
 	function handleDiscardAll() {
 		draftStudents = cloneRoster(baselineStudents);
 		saveError = null;
@@ -192,6 +238,11 @@
 			baselineStudents = cloneRoster(payload.students);
 			draftStudents = cloneRoster(payload.students);
 			searchQuery = '';
+			showGradeSheetModal = false;
+			gradeSheetPayload = null;
+			gradeSheetError = null;
+			lockModalScope = null;
+			lockError = null;
 			pasteUndoStack = [];
 			canShortcutUndo = false;
 			ledgerResetToken += 1;
@@ -322,9 +373,9 @@
 				.catch(() => {});
 
 			showSaveModal = false;
-			savedNotice = `Saved grade updates for ${payload.updated} ${
+			savedNotice = `Saved updates for ${payload.updated} ${
 				payload.updated === 1 ? 'student' : 'students'
-			} in ${activeClass.code} · ${activeClass.section}.`;
+			} in ${activeClass.displayCode || activeClass.code} · ${activeClass.section}.`;
 		} catch (error) {
 			saveError =
 				error instanceof Error
@@ -332,6 +383,163 @@
 					: 'Unexpected error while saving grades. Your draft edits remain intact.';
 		} finally {
 			savingGrades = false;
+		}
+	}
+
+	async function fetchGradeSheet(mode: GradeSheetMode, scope: GradeSheetScope) {
+		if (!activeClass) return;
+		const requestSeq = ++gradeSheetRequestSeq;
+		gradeSheetMode = mode;
+		gradeSheetScope = scope;
+		loadingGradeSheet = true;
+		gradeSheetError = null;
+
+		try {
+			const params = new URLSearchParams({
+				code: activeClass.code,
+				section: activeClass.section,
+				mode,
+				scope
+			});
+			const res = await fetch(`/api/gradesheet?${params.toString()}`);
+			const payload = (await res.json().catch(() => ({}))) as
+				| GradeSheetPayload
+				| { error?: string };
+
+			if (res.status === 401) {
+				window.location.assign('/login');
+				return;
+			}
+			if (requestSeq !== gradeSheetRequestSeq) return;
+
+			if (!res.ok || !('rows' in payload && Array.isArray(payload.rows))) {
+				const errMsg = 'error' in payload ? payload.error : undefined;
+				throw new Error(errMsg || 'Unable to load the official grade sheet.');
+			}
+
+			gradeSheetPayload = payload;
+		} catch (error) {
+			if (requestSeq !== gradeSheetRequestSeq) return;
+			gradeSheetError =
+				error instanceof Error ? error.message : 'Unable to load the official grade sheet.';
+		} finally {
+			if (requestSeq === gradeSheetRequestSeq) {
+				loadingGradeSheet = false;
+			}
+		}
+	}
+
+	function handleOpenGradeSheet(mode: GradeSheetMode, scope: GradeSheetScope) {
+		if (!activeClass) return;
+		showGradeSheetModal = true;
+		gradeSheetPayload = null;
+		void fetchGradeSheet(mode, scope);
+	}
+
+	function handleCloseGradeSheet() {
+		gradeSheetRequestSeq += 1;
+		showGradeSheetModal = false;
+		loadingGradeSheet = false;
+		gradeSheetError = null;
+	}
+
+	function handleExportExcel() {
+		if (!activeClass) return;
+		try {
+			const bytes = buildClassGradesXlsx({
+				activeClass,
+				term: data.term,
+				faculty: data.faculty,
+				students: draftStudents
+			});
+			const filename = buildExcelFilename(activeClass, data.term);
+			const blob = new Blob([bytes.slice()], {
+				type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+			});
+			const url = URL.createObjectURL(blob);
+			const link = document.createElement('a');
+			link.href = url;
+			link.download = filename;
+			document.body.append(link);
+			link.click();
+			link.remove();
+			setTimeout(() => URL.revokeObjectURL(url), 1000);
+			savedNotice = `Exported ${filename}`;
+		} catch (error) {
+			loadError =
+				error instanceof Error ? error.message : 'Unable to generate the Excel grade sheet.';
+		}
+	}
+
+	function handleRequestLock(scope: LockScope) {
+		if (!activeClass) return;
+		lockError = null;
+		lockModalScope = scope;
+	}
+
+	function handleReviewSaveFromLock() {
+		lockModalScope = null;
+		lockError = null;
+		saveError = null;
+		if (invalidCellCount === 0 && dirtyRows.length > 0) {
+			showSaveModal = true;
+		}
+	}
+
+	async function handleConfirmLock() {
+		if (!activeClass || !lockModalScope || isDirty) return;
+		const targetScope = lockModalScope;
+		lockingGrades = true;
+		lockError = null;
+
+		try {
+			const res = await fetch('/api/lock', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					code: activeClass.code,
+					section: activeClass.section,
+					scope: targetScope
+				})
+			});
+
+			const payload = (await res.json().catch(() => ({}))) as
+				| LockSectionResponse
+				| { error?: string };
+
+			if (res.status === 401) {
+				window.location.assign('/login');
+				return;
+			}
+			if (!res.ok || !('ok' in payload && payload.ok)) {
+				const errMsg = 'error' in payload ? payload.error : undefined;
+				throw new Error(errMsg || 'Unable to lock section grades.');
+			}
+
+			classes = classes.map((cls) =>
+				classKey(cls) === activeClassKey
+					? {
+							...cls,
+							locked: payload.locked,
+							lockGraduating: payload.lockGraduating
+						}
+					: cls
+			);
+
+			lockModalScope = null;
+			pasteUndoStack = [];
+			canShortcutUndo = false;
+			ledgerResetToken += 1;
+			const displayCode = activeClass.displayCode || activeClass.code;
+			savedNotice =
+				targetScope === 'all'
+					? `All grades locked for ${displayCode} · ${activeClass.section}.`
+					: `Graduating student grades locked for ${displayCode} · ${activeClass.section}.`;
+		} catch (error) {
+			lockError =
+				error instanceof Error ? error.message : 'Unexpected error while locking grades.';
+		} finally {
+			lockingGrades = false;
 		}
 	}
 </script>
@@ -344,7 +552,7 @@
 
 <form method="POST" action="/logout" bind:this={logoutFormEl} class="hidden" aria-hidden="true"></form>
 
-<div class="min-h-dvh bg-canvas {isDirty ? 'pb-24' : 'pb-10'}">
+<div class="no-print min-h-dvh bg-canvas {isDirty ? 'pb-24' : 'pb-10'}">
 	<TopBar
 		faculty={data.faculty}
 		term={data.term}
@@ -409,11 +617,17 @@
 				canUndoPaste={pasteUndoStack.length > 0}
 				{canShortcutUndo}
 				resetToken={ledgerResetToken}
+				dirtyCount={dirtyRows.length}
 				onSearchChange={(v) => (searchQuery = v)}
 				onCellChange={handleCellChange}
+				onRemarkChange={handleRemarkChange}
 				onBatchCellChange={handleBatchCellChange}
 				onUndoPaste={handleUndoPaste}
 				onRevertCell={handleRevertCell}
+				onRevertRemark={handleRevertRemark}
+				onPrintSheet={handleOpenGradeSheet}
+				onExportExcel={handleExportExcel}
+				onRequestLock={handleRequestLock}
 			/>
 		{:else}
 			<div class="rounded-xl border border-hairline bg-surface px-6 py-12 text-center">
@@ -430,7 +644,7 @@
 	<div
 		role="region"
 		aria-label="Unsaved grade changes"
-		class="fixed inset-x-0 bottom-0 z-40 border-t border-dirty-border/60 bg-dirty-bg px-4 py-3 shadow-lg sm:px-6"
+		class="no-print fixed inset-x-0 bottom-0 z-40 border-t border-dirty-border/60 bg-dirty-bg px-4 py-3 shadow-lg sm:px-6"
 	>
 		<div
 			class="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3"
@@ -488,6 +702,40 @@
 			if (!savingGrades) showSaveModal = false;
 		}}
 		onConfirm={handleConfirmSave}
+	/>
+
+	<LockConfirmModal
+		open={lockModalScope !== null}
+		scope={lockModalScope}
+		{activeClass}
+		term={data.term}
+		totalStudents={baselineStudents.length}
+		graduatingStudents={graduatingStudentCount}
+		dirtyCount={dirtyRows.length}
+		locking={lockingGrades}
+		errorMessage={lockError}
+		onCancel={() => {
+			if (!lockingGrades) {
+				lockModalScope = null;
+				lockError = null;
+			}
+		}}
+		onReviewSaveFirst={handleReviewSaveFromLock}
+		onConfirm={handleConfirmLock}
+	/>
+
+	<GradeSheetPrintModal
+		open={showGradeSheetModal}
+		mode={gradeSheetMode}
+		scope={gradeSheetScope}
+		payload={gradeSheetPayload}
+		loading={loadingGradeSheet}
+		errorMessage={gradeSheetError}
+		hasUnsavedChanges={isDirty}
+		onChangeMode={(nextMode) => void fetchGradeSheet(nextMode, gradeSheetScope)}
+		onChangeScope={(nextScope) => void fetchGradeSheet(gradeSheetMode, nextScope)}
+		onRetry={() => void fetchGradeSheet(gradeSheetMode, gradeSheetScope)}
+		onClose={handleCloseGradeSheet}
 	/>
 {/if}
 

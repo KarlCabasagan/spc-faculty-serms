@@ -157,3 +157,75 @@ select {
 		transform: none;
 	}
 }
+
+@page {
+	size: legal portrait;
+	margin: 0.45in;
+}
+
+@media print {
+	html,
+	body {
+		background: #ffffff !important;
+		color: #000000 !important;
+		margin: 0 !important;
+		padding: 0 !important;
+		overflow: visible !important;
+		-webkit-print-color-adjust: exact;
+		print-color-adjust: exact;
+	}
+
+	body.printing-grade-sheet .no-print {
+		display: none !important;
+	}
+
+	.print-modal-root {
+		position: static !important;
+		inset: auto !important;
+		display: block !important;
+		background: transparent !important;
+		backdrop-filter: none !important;
+		overflow: visible !important;
+		padding: 0 !important;
+		animation: none !important;
+	}
+
+	.print-preview-viewport {
+		position: static !important;
+		overflow: visible !important;
+		padding: 0 !important;
+		margin: 0 !important;
+		background: transparent !important;
+	}
+
+	.print-grade-sheet {
+		width: 100% !important;
+		min-height: 0 !important;
+		margin: 0 !important;
+		padding: 0 !important;
+		border: none !important;
+		box-shadow: none !important;
+		--tw-ring-shadow: 0 0 #0000 !important;
+		background: #ffffff !important;
+		opacity: 1 !important;
+	}
+
+	.print-draft-watermark {
+		position: fixed !important;
+		inset: 0 !important;
+	}
+
+	.print-grade-sheet thead {
+		display: table-header-group;
+	}
+
+	.print-grade-sheet tr {
+		break-inside: avoid;
+		page-break-inside: avoid;
+	}
+
+	.print-signatories {
+		break-inside: avoid;
+		page-break-inside: avoid;
+	}
+}
