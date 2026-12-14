@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { BookOpen, Clock, MapPin, Users } from '@lucide/svelte';
+	import { BookOpen, Clock, Lock, MapPin, Users } from '@lucide/svelte';
 	import type { AssignedClass } from '#lib/types';
 
 	let {
@@ -49,15 +49,36 @@
 							>
 								{cls.code} · {cls.section}
 							</span>
-							<span
-								class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums {isActive
-									? 'border-crimson-border bg-surface text-crimson'
-									: 'border-hairline bg-subtle text-ink-secondary'}"
-								title="Graded students out of enrolled"
-							>
-								<Users class="h-3 w-3" strokeWidth={2} />
-								{cls.gradedComplete}/{cls.enrolled}
-							</span>
+							<div class="flex shrink-0 items-center gap-1.5">
+								{#if cls.locked}
+									<span
+										class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold {isActive
+											? 'border-crimson-border bg-surface text-crimson'
+											: 'border-crimson-border bg-crimson-tint text-crimson'}"
+										title="All grades locked — Registrar/Admin required to unlock"
+									>
+										<Lock class="h-2.5 w-2.5" strokeWidth={2.2} />
+										<span>Locked</span>
+									</span>
+								{:else if cls.lockGraduating}
+									<span
+										class="inline-flex items-center gap-1 rounded-full border border-dirty-border/60 bg-dirty-bg px-2 py-0.5 text-[10px] font-semibold text-dirty-fg"
+										title="Graduating student grades are locked"
+									>
+										<Lock class="h-2.5 w-2.5" strokeWidth={2.2} />
+										<span>Grad. Locked</span>
+									</span>
+								{/if}
+								<span
+									class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums {isActive
+										? 'border-crimson-border bg-surface text-crimson'
+										: 'border-hairline bg-subtle text-ink-secondary'}"
+									title="Graded students out of enrolled"
+								>
+									<Users class="h-3 w-3" strokeWidth={2} />
+									{cls.gradedComplete}/{cls.enrolled}
+								</span>
+							</div>
 						</div>
 
 						<p
