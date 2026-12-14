@@ -4,13 +4,16 @@ import {
 	DEMO_FACULTY,
 	DEMO_TERM,
 	getDemoAssignedClasses,
+	getDemoGradeSheetData,
 	getDemoRoster,
+	lockDemoClass,
 	saveDemoGrades
 } from '../src/lib/server/demo';
 import {
 	ForbiddenSubjectError,
 	InvalidGradeInputError,
-	RowMismatchError
+	RowMismatchError,
+	SectionLockedError
 } from '../src/lib/server/errors';
 import {
 	cookieOptions,
@@ -173,5 +176,113 @@ describe('demo store', () => {
 
 		const after = getDemoRoster(store, 'CS 201', 'A');
 		expect(after).toEqual(before);
+	});
+
+	it('preserves remarks when omitted, updates remarks when provided, and supports FA in demo mode', () => {
+		const store = createDemoStore();
+		const initial = getDemoRoster(store, 'CS 201', 'A').find((s) => s.id === '2024-0102')!;
+		expect(initial.remark).toBe('Passed');
+
+		// Omitting remarks preserves existing 'Passed'
+		saveDemoGrades(store, 'CS 201', 'A', [
+			{ studid: '2024-0102', prelim1: '1.25', prelim2: '1.25', prelim3: '1.25', prelim4: '1.25' }
+		]);
+		const afterNoRemarks = getDemoRoster(store, 'CS 201', 'A').find((s) => s.id === '2024-0102')!;
+		expect(afterNoRemarks.remark).toBe('Passed');
+
+		// Providing remarks + FA updates both cleanly
+		saveDemoGrades(store, 'CS 201', 'A', [
+			{
+				studid: '2024-0102',
+				prelim1: '1.25',
+				prelim2: 'fa',
+				prelim3: null,
+				prelim4: null,
+				remarks: 'Excessive Absences'
+			}
+		]);
+		const afterFA = getDemoRoster(store, 'CS 201', 'A').find((s) => s.id === '2024-0102')!;
+		expect(afterFA.midterm).toBe('FA');
+		expect(afterFA.grade).toBe('FA');
+		expect(afterFA.remark).toBe('Excessive Absences');
+	});
+
+	it('enforces graduating lock, section lock, and period locks in demo mode', () => {
+		const store = createDemoStore();
+
+		// CS 201 B has prelim period locked by Registrar
+		expect(() =>
+			saveDemoGrades(store, 'CS 201', 'B', [
+				{ studid: '2024-0205', prelim1: '1.00', prelim2: '2.00', prelim3: '2.00', prelim4: '1.75' }
+			])
+		).toThrowError(SectionLockedError);
+
+		// Keeping locked prelim unchanged while editing midterm succeeds
+		const okRes = saveDemoGrades(store, 'CS 201', 'B', [
+			{ studid: '2024-0205', prelim1: '2.25', prelim2: '1.75', prelim3: '2.00', prelim4: '1.75' }
+		]);
+		expect(okRes.updated).toBe(1);
+
+		// Lock graduating on CS 201 A: blocks graduating student 2024-0102, allows non-graduating 2024-0118
+		const lockGrad = lockDemoClass(store, 'CS 201', 'A', 'graduating');
+		expect(lockGrad.lockGraduating).toBe(true);
+		expect(lockGrad.locked).toBe(false);
+
+		expect(() =>
+			saveDemoGrades(store, 'CS 201', 'A', [
+				{ studid: '2024-0102', prelim1: '1.00', prelim2: '1.00', prelim3: '1.00', prelim4: '1.00' }
+			])
+		).toThrowError(SectionLockedError);
+
+		expect(
+			saveDemoGrades(store, 'CS 201', 'A', [
+				{ studid: '2024-0118', prelim1: '1.50', prelim2: '1.50', prelim3: '1.50', prelim4: '1.50' }
+			]).updated
+		).toBe(1);
+
+		// Graduating sheet is no longer draft while All sheet is still draft
+		const gradSheet = getDemoGradeSheetData(
+			store,
+			DEMO_FACULTY,
+			DEMO_TERM,
+			'CS 201',
+			'A',
+			'cumulative',
+			'graduating'
+		);
+		expect(gradSheet.isDraft).toBe(false);
+		expect(gradSheet.rows.every((r) => r.graduating)).toBe(true);
+
+		const allSheetBefore = getDemoGradeSheetData(
+			store,
+			DEMO_FACULTY,
+			DEMO_TERM,
+			'CS 201',
+			'A',
+			'raw',
+			'all'
+		);
+		expect(allSheetBefore.isDraft).toBe(true);
+
+		// Lock all blocks non-graduating too and removes draft watermark on All sheet
+		const lockAll = lockDemoClass(store, 'CS 201', 'A', 'all');
+		expect(lockAll.locked).toBe(true);
+
+		expect(() =>
+			saveDemoGrades(store, 'CS 201', 'A', [
+				{ studid: '2024-0118', prelim1: '1.25', prelim2: '1.25', prelim3: '1.25', prelim4: '1.25' }
+			])
+		).toThrowError(SectionLockedError);
+
+		const allSheetAfter = getDemoGradeSheetData(
+			store,
+			DEMO_FACULTY,
+			DEMO_TERM,
+			'CS 201',
+			'A',
+			'raw',
+			'all'
+		);
+		expect(allSheetAfter.isDraft).toBe(false);
 	});
 });

@@ -31,7 +31,9 @@ import {
 } from '../src/lib/server/session';
 import { GET as getClasses } from '../src/routes/api/classes/+server';
 import { POST as postGrades } from '../src/routes/api/grades/+server';
+import { GET as getGradeSheet } from '../src/routes/api/gradesheet/+server';
 import { GET as getHealth } from '../src/routes/api/health/+server';
+import { POST as postLock } from '../src/routes/api/lock/+server';
 import { GET as getRoster } from '../src/routes/api/roster/+server';
 import { actions as loginActions, load as loginLoad } from '../src/routes/login/+page.server';
 import { POST as postLogout } from '../src/routes/logout/+server';
@@ -324,6 +326,115 @@ describe('scoped faculty API routes', () => {
 		expect(okBody.ok).toBe(true);
 		expect(okBody.updated).toBe(1);
 		expect(okBody.students[0].grade).toBe('1.25');
+	});
+
+	it('POST /api/lock and GET /api/gradesheet enforce auth (401), validation (400), ownership (403), and lock state', async () => {
+		// Unauthenticated -> 401
+		const unauthLock = await postLock({
+			locals: { session: null },
+			request: new Request('http://localhost:3000/api/lock', {
+				method: 'POST',
+				body: JSON.stringify({ code: 'CS 201', section: 'A', scope: 'all' })
+			})
+		} as unknown as Parameters<typeof postLock>[0]);
+		expect(unauthLock.status).toBe(401);
+
+		const unauthSheet = await getGradeSheet({
+			locals: { session: null },
+			url: new URL('http://localhost:3000/api/gradesheet?code=CS+201&section=A&mode=raw&scope=all')
+		} as unknown as Parameters<typeof getGradeSheet>[0]);
+		expect(unauthSheet.status).toBe(401);
+
+		const { session } = await loginDemoAndGetSession();
+
+		// Invalid scope/mode -> 400
+		const badLock = await postLock({
+			locals: { session },
+			request: new Request('http://localhost:3000/api/lock', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ code: 'CS 201', section: 'A', scope: 'unlock' })
+			})
+		} as unknown as Parameters<typeof postLock>[0]);
+		expect(badLock.status).toBe(400);
+
+		const badSheet = await getGradeSheet({
+			locals: { session },
+			url: new URL('http://localhost:3000/api/gradesheet?code=CS+201&section=A&mode=invalid&scope=all')
+		} as unknown as Parameters<typeof getGradeSheet>[0]);
+		expect(badSheet.status).toBe(400);
+
+		// Unassigned subject -> 403
+		const forbiddenLock = await postLock({
+			locals: { session },
+			request: new Request('http://localhost:3000/api/lock', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ code: 'NUR 201', section: 'A', scope: 'all' })
+			})
+		} as unknown as Parameters<typeof postLock>[0]);
+		expect(forbiddenLock.status).toBe(403);
+
+		const forbiddenSheet = await getGradeSheet({
+			locals: { session },
+			url: new URL('http://localhost:3000/api/gradesheet?code=NUR+201&section=A&mode=raw&scope=all')
+		} as unknown as Parameters<typeof getGradeSheet>[0]);
+		expect(forbiddenSheet.status).toBe(403);
+
+		// Unlocked raw sheet -> 200 isDraft: true
+		const draftRes = await getGradeSheet({
+			locals: { session },
+			url: new URL('http://localhost:3000/api/gradesheet?code=CS+201&section=A&mode=raw&scope=all')
+		} as unknown as Parameters<typeof getGradeSheet>[0]);
+		expect(draftRes.status).toBe(200);
+		const draftPayload = await draftRes.json();
+		expect(draftPayload.isDraft).toBe(true);
+		expect(draftPayload.schoolName).toBe("St. Peter's College");
+
+		// Lock graduating -> 200, then graduating cumulative sheet has isDraft: false
+		const lockGradRes = await postLock({
+			locals: { session },
+			request: new Request('http://localhost:3000/api/lock', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ code: 'CS 201', section: 'A', scope: 'graduating' })
+			})
+		} as unknown as Parameters<typeof postLock>[0]);
+		expect(lockGradRes.status).toBe(200);
+		expect(await lockGradRes.json()).toEqual({
+			ok: true,
+			code: 'CS 201',
+			section: 'A',
+			locked: false,
+			lockGraduating: true
+		});
+
+		const gradCumRes = await getGradeSheet({
+			locals: { session },
+			url: new URL(
+				'http://localhost:3000/api/gradesheet?code=CS+201&section=A&mode=cumulative&scope=graduating'
+			)
+		} as unknown as Parameters<typeof getGradeSheet>[0]);
+		expect(gradCumRes.status).toBe(200);
+		const gradCumPayload = await gradCumRes.json();
+		expect(gradCumPayload.isDraft).toBe(false);
+		expect(gradCumPayload.rows.length).toBeGreaterThan(0);
+		expect(gradCumPayload.rows.every((r: { graduating: boolean }) => r.graduating)).toBe(true);
+
+		// Editing locked graduating student via POST /api/grades -> 409
+		const lockedEditRes = await postGrades({
+			locals: { session },
+			request: new Request('http://localhost:3000/api/grades', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					code: 'CS 201',
+					section: 'A',
+					rows: [{ studid: '2024-0102', prelim1: '1.00', prelim2: '1.00', prelim3: '1.00', prelim4: '1.00' }]
+				})
+			})
+		} as unknown as Parameters<typeof postGrades>[0]);
+		expect(lockedEditRes.status).toBe(409);
 	});
 
 	it('GET /api/health returns 200 ok with serverOnline and hides raw DB target', async () => {

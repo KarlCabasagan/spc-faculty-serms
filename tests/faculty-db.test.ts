@@ -7,11 +7,14 @@ import {
 	ForbiddenSubjectError,
 	getAssignedClasses,
 	getClassRoster,
+	getGradeSheetData,
 	InvalidGradeInputError,
+	lockAssignedClass,
 	NonFacultyAccountError,
 	RowMismatchError,
 	runWithSessionClient,
-	saveClassGrades
+	saveClassGrades,
+	SectionLockedError
 } from '../src/lib/server/faculty-db';
 import type { SessionRecord } from '../src/lib/server/session';
 
@@ -179,13 +182,23 @@ describe('scoped faculty queries & transactional grade saving', () => {
 					rows: [
 						{
 							subjcode: 'CS 201 ',
+							subjcodedsp: 'CS 201L ',
 							subjdesc: 'Data Structures',
 							units: 3,
+							subjlec: 5,
 							section: 'A ',
 							days: 'MWF',
 							time: '09:00-10:00',
 							room: 'ICS-201',
 							maxstud: 40,
+							deptcoll: 'CCS ',
+							deanname: 'VILLAROSA, ELENA M.',
+							locked: false,
+							lock_graduating: true,
+							prelim_lock: true,
+							midterm_lock: false,
+							prefinal_lock: false,
+							final_lock: false,
 							enrolled: 25,
 							graded_complete: 12
 						}
@@ -200,14 +213,76 @@ describe('scoped faculty queries & transactional grade saving', () => {
 		expect(classes).toEqual([
 			{
 				code: 'CS 201',
+				displayCode: 'CS 201L',
 				title: 'Data Structures',
 				section: 'A',
 				units: 3,
+				hoursPerWeek: 5,
 				schedule: 'MWF · 09:00-10:00',
 				room: 'ICS-201',
 				capacity: 40,
 				enrolled: 25,
-				gradedComplete: 12
+				gradedComplete: 12,
+				deptCollege: 'CCS',
+				deanName: 'Villarosa, Elena M.',
+				locked: false,
+				lockGraduating: true,
+				periodLocks: {
+					prelim: true,
+					midterm: false,
+					prefinal: false,
+					final: false
+				}
+			}
+		]);
+	});
+
+	it('getClassRoster maps graduating and registered flags from srgb.semstudent', async () => {
+		const client = createMockClient(async (sql) => {
+			const q = sql.toLowerCase();
+			if (q.includes('show server_encoding')) return { rows: [{ server_encoding: 'UTF8' }] };
+			if (q.includes('select 1')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
+			if (q.includes('from srgb.semsubject ss')) {
+				return {
+					rows: [
+						{
+							studid: '2024-0001 ',
+							studlastname: 'PEÑAFLOR',
+							studfirstname: 'ANA',
+							studmidname: 'M.',
+							studlevel: 4,
+							progdesc: 'BSCS',
+							graduating: true,
+							registered: true,
+							prelim1: '1.50',
+							prelim2: 'FA',
+							prelim3: null,
+							prelim4: null,
+							grade: 'FA',
+							remarks: 'Absences'
+						}
+					]
+				};
+			}
+			return { rows: [] };
+		});
+		const session = makeLiveSession(createMockPool(client));
+
+		const roster = await getClassRoster(session, 'CS 201', 'A');
+		expect(roster).toEqual([
+			{
+				id: '2024-0001',
+				name: 'PEÑAFLOR, ANA, M.',
+				program: 'BSCS',
+				year: '4th Year',
+				graduating: true,
+				registered: true,
+				prelim: '1.50',
+				midterm: 'FA',
+				prefinal: undefined,
+				final: undefined,
+				grade: 'FA',
+				remark: 'Absences'
 			}
 		]);
 	});
@@ -294,5 +369,280 @@ describe('scoped faculty queries & transactional grade saving', () => {
 		expect(failQueries).toContain('BEGIN');
 		expect(failQueries).toContain('ROLLBACK');
 		expect(failQueries).not.toContain('COMMIT');
+	});
+
+	it('saveClassGrades accepts FA, updates remarks only when supplied, and rejects >30-char remarks', async () => {
+		const updateCalls: Array<{ sql: string; params: unknown[] | undefined }> = [];
+		const client = createMockClient(async (sql, params) => {
+			const q = sql.toLowerCase();
+			if (q.includes('show server_encoding')) return { rows: [{ server_encoding: 'UTF8' }] };
+			if (q.includes('from srgb.semsubject')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
+			if (q.includes('update srgb.registration')) {
+				updateCalls.push({ sql, params });
+				return {
+					rows: [
+						{
+							studid: String(params?.[params.length - 3] ?? ''),
+							prelim1: params?.[0] ?? null,
+							prelim2: params?.[1] ?? null,
+							prelim3: params?.[2] ?? null,
+							prelim4: params?.[3] ?? null,
+							grade: 'FA',
+							remarks: q.includes('remarks = $5') ? params?.[4] ?? null : 'Kept Existing'
+						}
+					],
+					rowCount: 1
+				};
+			}
+			return { rows: [] };
+		});
+		const session = makeLiveSession(createMockPool(client));
+
+		await expect(
+			saveClassGrades(session, 'CS 201', 'A', [
+				{
+					studid: '2024-0001',
+					prelim1: '1.50',
+					prelim2: null,
+					prelim3: null,
+					prelim4: null,
+					remarks: 'x'.repeat(31)
+				}
+			])
+		).rejects.toThrowError(InvalidGradeInputError);
+
+		const res = await saveClassGrades(session, 'CS 201', 'A', [
+			{ studid: '2024-0001', prelim1: 'fa', prelim2: null, prelim3: null, prelim4: null },
+			{
+				studid: '2024-0002',
+				prelim1: '1.50',
+				prelim2: 'FA',
+				prelim3: null,
+				prelim4: null,
+				remarks: 'Failure due to Absences'
+			}
+		]);
+
+		expect(res.updated).toBe(2);
+		expect(updateCalls[0].sql.toLowerCase()).not.toContain('remarks = $5');
+		expect(updateCalls[0].params?.[0]).toBe('FA');
+		expect(res.students[0].remark).toBe('Kept Existing');
+
+		expect(updateCalls[1].sql.toLowerCase()).toContain('remarks = $5');
+		expect(updateCalls[1].params?.[4]).toBe('Failure due to Absences');
+		expect(res.students[1].remark).toBe('Failure due to Absences');
+	});
+
+	it('saveClassGrades maps PostgreSQL P0001 lock and invalid-grade trigger exceptions cleanly', async () => {
+		const lockedClient = createMockClient(async (sql) => {
+			const q = sql.toLowerCase();
+			if (q.includes('show server_encoding')) return { rows: [{ server_encoding: 'UTF8' }] };
+			if (q.includes('from srgb.semsubject')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
+			if (q.includes('update srgb.registration')) {
+				throw Object.assign(new Error('Graduating grades are locked.'), { code: 'P0001' });
+			}
+			return { rows: [] };
+		});
+		await expect(
+			saveClassGrades(makeLiveSession(createMockPool(lockedClient)), 'CS 201', 'A', [
+				{ studid: '2024-0001', prelim1: '1.50', prelim2: null, prelim3: null, prelim4: null }
+			])
+		).rejects.toThrowError(SectionLockedError);
+
+		const invalidClient = createMockClient(async (sql) => {
+			const q = sql.toLowerCase();
+			if (q.includes('show server_encoding')) return { rows: [{ server_encoding: 'UTF8' }] };
+			if (q.includes('from srgb.semsubject')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
+			if (q.includes('update srgb.registration')) {
+				throw Object.assign(new Error('Invalid grade value for student.'), { code: 'P0001' });
+			}
+			return { rows: [] };
+		});
+		await expect(
+			saveClassGrades(makeLiveSession(createMockPool(invalidClient)), 'CS 201', 'A', [
+				{ studid: '2024-0001', prelim1: '1.50', prelim2: null, prelim3: null, prelim4: null }
+			])
+		).rejects.toThrowError(InvalidGradeInputError);
+	});
+
+	it('saveClassGrades enforces section lock and GS prelim/prefinal guards in live mode before updating', async () => {
+		const updateSpy = vi.fn();
+		const lockedSectionClient = createMockClient(async (sql) => {
+			const q = sql.toLowerCase();
+			if (q.includes('show server_encoding')) return { rows: [{ server_encoding: 'UTF8' }] };
+			if (q.includes('from srgb.semsubject')) {
+				return { rows: [{ locked: true, lock_graduating: false, deptcoll: 'CCS' }], rowCount: 1 };
+			}
+			if (q.includes('update srgb.registration')) {
+				updateSpy();
+			}
+			return { rows: [] };
+		});
+
+		await expect(
+			saveClassGrades(makeLiveSession(createMockPool(lockedSectionClient)), 'CS 201', 'A', [
+				{ studid: '2024-0001', prelim1: '1.50', prelim2: null, prelim3: null, prelim4: null }
+			])
+		).rejects.toThrowError(SectionLockedError);
+		expect(updateSpy).not.toHaveBeenCalled();
+
+		const gsClient = createMockClient(async (sql) => {
+			const q = sql.toLowerCase();
+			if (q.includes('show server_encoding')) return { rows: [{ server_encoding: 'UTF8' }] };
+			if (q.includes('from srgb.semsubject')) {
+				return {
+					rows: [
+						{
+							locked: false,
+							lock_graduating: false,
+							prelim_lock: false,
+							midterm_lock: false,
+							prefinal_lock: false,
+							final_lock: false,
+							deptcoll: 'GS'
+						}
+					],
+					rowCount: 1
+				};
+			}
+			if (q.includes('from srgb.registration')) {
+				return {
+					rows: [
+						{
+							studid: '2024-0001',
+							prelim1: null,
+							prelim2: '1.50',
+							prelim3: null,
+							prelim4: null,
+							graduating: false
+						}
+					],
+					rowCount: 1
+				};
+			}
+			if (q.includes('update srgb.registration')) {
+				updateSpy();
+			}
+			return { rows: [] };
+		});
+
+		await expect(
+			saveClassGrades(makeLiveSession(createMockPool(gsClient)), 'MS 501', 'A', [
+				{ studid: '2024-0001', prelim1: '1.25', prelim2: '1.50', prelim3: null, prelim4: null }
+			])
+		).rejects.toThrowError(SectionLockedError);
+		expect(updateSpy).not.toHaveBeenCalled();
+	});
+
+	it('lockAssignedClass performs one-way scoped lock updates for all and graduating', async () => {
+		const executedSql: string[] = [];
+		const client = createMockClient(async (sql) => {
+			executedSql.push(sql);
+			const q = sql.toLowerCase();
+			if (q.includes('show server_encoding')) return { rows: [{ server_encoding: 'UTF8' }] };
+			if (q.includes('select 1')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
+			if (q.includes('update srgb.semsubject')) {
+				if (q.includes('lockgraduating = true')) {
+					return { rows: [{ locked: false, lock_graduating: true }], rowCount: 1 };
+				}
+				return { rows: [{ locked: true, lock_graduating: true }], rowCount: 1 };
+			}
+			return { rows: [] };
+		});
+		const session = makeLiveSession(createMockPool(client));
+
+		const gradRes = await lockAssignedClass(session, 'CS 201', 'A', 'graduating');
+		expect(gradRes).toEqual({
+			ok: true,
+			code: 'CS 201',
+			section: 'A',
+			locked: false,
+			lockGraduating: true
+		});
+
+		const allRes = await lockAssignedClass(session, 'CS 201', 'A', 'all');
+		expect(allRes).toEqual({
+			ok: true,
+			code: 'CS 201',
+			section: 'A',
+			locked: true,
+			lockGraduating: true
+		});
+		expect(executedSql.some((s) => s.toLowerCase().includes('= false'))).toBe(false);
+	});
+
+	it('getGradeSheetData returns cumulative rows from srgb.get_cumulativegrade with exact isDraft rules', async () => {
+		const client = createMockClient(async (sql, params) => {
+			const q = sql.toLowerCase();
+			if (q.includes('show server_encoding')) return { rows: [{ server_encoding: 'UTF8' }] };
+			if (q.includes('from srgb.semsubject ss')) {
+				return {
+					rows: [
+						{
+							subjcode: 'CS 201',
+							subjcodedsp: 'CS 201',
+							subjdesc: 'Data Structures',
+							units: 3,
+							subjlec: 3,
+							section: 'A',
+							days: 'MWF',
+							time: '09:00-10:00',
+							room: 'ICS-201',
+							maxstud: 40,
+							deptcoll: 'CCS',
+							deanname: 'VILLAROSA, ELENA M.',
+							locked: false,
+							lock_graduating: true,
+							prelim_lock: false,
+							midterm_lock: false,
+							prefinal_lock: false,
+							final_lock: false,
+							enrolled: 2,
+							graded_complete: 2
+						}
+					]
+				};
+			}
+			if (q.includes('srgb.get_cumulativegrade')) {
+				expect(params).toEqual(['2025-2026', '2', 'CS 201', 'A']);
+				return {
+					rows: [
+						{
+							studid: '2024-0001',
+							studfullname: 'Bautista, Carlo',
+							prelim: '1.5',
+							midterm: '1.6',
+							prefinal: '1.5',
+							finalgrade: '1.3',
+							remarks: 'Passed',
+							graduating: true
+						},
+						{
+							studid: '2024-0002',
+							studfullname: 'Castañeda, Clarisse',
+							prelim: '1.75',
+							midterm: '1.6',
+							prefinal: '',
+							finalgrade: '',
+							remarks: '',
+							graduating: false
+						}
+					]
+				};
+			}
+			return { rows: [] };
+		});
+		const session = makeLiveSession(createMockPool(client));
+
+		const gradSheet = await getGradeSheetData(session, 'CS 201', 'A', 'cumulative', 'graduating');
+		expect(gradSheet.isDraft).toBe(false); // lockGraduating is true -> graduating print is official
+		expect(gradSheet.schoolName).toBe("St. Peter's College");
+		expect(gradSheet.rows).toHaveLength(1);
+		expect(gradSheet.rows[0].id).toBe('2024-0001');
+		expect(gradSheet.rows[0].finalGrade).toBe('1.3');
+
+		const allSheet = await getGradeSheetData(session, 'CS 201', 'A', 'cumulative', 'all');
+		expect(allSheet.isDraft).toBe(true); // locked is false -> print all is still DRAFT
+		expect(allSheet.rows).toHaveLength(2);
 	});
 });

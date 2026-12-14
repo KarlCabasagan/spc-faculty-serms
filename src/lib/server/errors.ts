@@ -32,6 +32,12 @@ export class RowMismatchError extends AppDomainError {
 	}
 }
 
+export class SectionLockedError extends AppDomainError {
+	constructor(message = 'This section is locked and can no longer be edited.') {
+		super(409, message);
+	}
+}
+
 export class DatabaseAuthError extends AppDomainError {
 	constructor(message = 'Invalid PostgreSQL username or password.') {
 		super(401, message);
