@@ -10,6 +10,7 @@
 		totalStudents,
 		graduatingStudents,
 		dirtyCount = 0,
+		invalidCellCount = 0,
 		locking = false,
 		errorMessage = null,
 		onCancel,
@@ -23,6 +24,7 @@
 		totalStudents: number;
 		graduatingStudents: number;
 		dirtyCount?: number;
+		invalidCellCount?: number;
 		locking?: boolean;
 		errorMessage?: string | null;
 		onCancel: () => void;
@@ -129,7 +131,20 @@
 					</div>
 				</div>
 
-				{#if dirtyCount > 0}
+				{#if invalidCellCount > 0}
+					<div
+						role="alert"
+						class="flex items-start gap-2.5 rounded-lg border border-error-border bg-error-bg px-3.5 py-3 text-xs leading-relaxed text-error-fg"
+					>
+						<AlertCircle class="mt-0.5 h-4 w-4 shrink-0" strokeWidth={2} />
+						<p>
+							You have
+							<strong class="font-semibold tabular-nums">{invalidCellCount}</strong>
+							invalid grade {invalidCellCount === 1 ? 'entry' : 'entries'}. Complete or revert
+							invalid cells before saving or locking this section.
+						</p>
+					</div>
+				{:else if dirtyCount > 0}
 					<div
 						role="alert"
 						class="flex items-start gap-2.5 rounded-lg border border-dirty-border/70 bg-dirty-bg px-3.5 py-3 text-xs leading-relaxed text-dirty-fg"
@@ -167,7 +182,15 @@
 					Cancel
 				</button>
 
-				{#if dirtyCount > 0}
+				{#if invalidCellCount > 0}
+					<button
+						type="button"
+						onclick={onCancel}
+						class="btn-press inline-flex items-center gap-2 rounded-lg bg-crimson px-4 py-2 text-sm font-semibold text-white hover:bg-crimson-hover"
+					>
+						<span>Return to Fix Invalid Grades</span>
+					</button>
+				{:else if dirtyCount > 0}
 					<button
 						type="button"
 						onclick={onReviewSaveFirst}

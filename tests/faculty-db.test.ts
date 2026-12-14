@@ -463,6 +463,22 @@ describe('scoped faculty queries & transactional grade saving', () => {
 				{ studid: '2024-0001', prelim1: '1.50', prelim2: null, prelim3: null, prelim4: null }
 			])
 		).rejects.toThrowError(InvalidGradeInputError);
+
+		const semesterDisabledClient = createMockClient(async (sql) => {
+			const q = sql.toLowerCase();
+			if (q.includes('show server_encoding')) return { rows: [{ server_encoding: 'UTF8' }] };
+			if (q.includes('select 1')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
+			if (q.includes('update srgb.semsubject')) {
+				throw Object.assign(
+					new Error('Data modification for this semester has been disabled. Please call the System Administrator.'),
+					{ code: 'P0001' }
+				);
+			}
+			return { rows: [] };
+		});
+		await expect(
+			lockAssignedClass(makeLiveSession(createMockPool(semesterDisabledClient)), 'CS 201', 'A', 'all')
+		).rejects.toThrowError(SectionLockedError);
 	});
 
 	it('saveClassGrades enforces section lock and GS prelim/prefinal guards in live mode before updating', async () => {
@@ -604,6 +620,8 @@ describe('scoped faculty queries & transactional grade saving', () => {
 				};
 			}
 			if (q.includes('srgb.get_cumulativegrade')) {
+				expect(q).toContain('$1::bpchar, $2::bpchar, $3::bpchar, $4::bpchar');
+				expect(q).toContain('trim(semst.sy) = trim($1)');
 				expect(params).toEqual(['2025-2026', '2', 'CS 201', 'A']);
 				return {
 					rows: [

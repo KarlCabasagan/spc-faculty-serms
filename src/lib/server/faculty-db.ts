@@ -137,7 +137,7 @@ function mapGradeMutationError(error: unknown): unknown {
 	if (String(err?.code ?? '').toUpperCase() === 'P0001') {
 		const message = trimText(err?.message) || 'Grade update rejected by database rule.';
 		const lower = message.toLowerCase();
-		if (lower.includes('locked')) {
+		if (lower.includes('locked') || lower.includes('disabled')) {
 			return new SectionLockedError(message);
 		}
 		if (lower.includes('invalid grade')) {
@@ -759,9 +759,9 @@ export async function getGradeSheetData(
 			const res = await client.query(
 				`SELECT cg.studid, cg.studfullname, cg.prelim, cg.midterm, cg.prefinal, cg.finalgrade, cg.remarks,
 				        coalesce(semst.graduating, false) AS graduating
-				 FROM srgb.get_cumulativegrade($1, $2, $3, $4) cg
+				 FROM srgb.get_cumulativegrade($1::bpchar, $2::bpchar, $3::bpchar, $4::bpchar) cg
 				 LEFT JOIN srgb.semstudent semst
-				   ON trim(semst.studid) = trim(cg.studid) AND trim(semst.sy) = $1 AND trim(semst.sem) = $2
+				   ON trim(semst.studid) = trim(cg.studid) AND trim(semst.sy) = trim($1) AND trim(semst.sem) = trim($2)
 				 ${scope === 'graduating' ? 'WHERE coalesce(semst.graduating, false) = true' : ''}`,
 				[session.term.sy, session.term.sem, activeClass.code, activeClass.section]
 			);

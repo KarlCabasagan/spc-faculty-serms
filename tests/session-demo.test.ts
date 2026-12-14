@@ -205,6 +205,23 @@ describe('demo store', () => {
 		expect(afterFA.midterm).toBe('FA');
 		expect(afterFA.grade).toBe('FA');
 		expect(afterFA.remark).toBe('Excessive Absences');
+
+		// Updating only remarks on a Withdrawn student (grade = 'W') preserves grade 'W'
+		saveDemoGrades(store, 'CS 201', 'A', [
+			{
+				studid: '2024-0158',
+				prelim1: null,
+				prelim2: null,
+				prelim3: null,
+				prelim4: null,
+				remarks: 'Withdrawn (Medical)'
+			}
+		]);
+		const afterWithdrawnRemark = getDemoRoster(store, 'CS 201', 'A').find(
+			(s) => s.id === '2024-0158'
+		)!;
+		expect(afterWithdrawnRemark.grade).toBe('W');
+		expect(afterWithdrawnRemark.remark).toBe('Withdrawn (Medical)');
 	});
 
 	it('enforces graduating lock, section lock, and period locks in demo mode', () => {

@@ -490,7 +490,9 @@ export function saveDemoGrades(
 		target.midterm = update.midterm;
 		target.prefinal = update.prefinal;
 		target.final = update.final;
-		target.grade = computeDemoComputedGrade(target);
+		const computedGrade = computeDemoComputedGrade(target);
+		target.grade =
+			computedGrade ?? (target.grade?.trim().toUpperCase() === 'W' ? 'W' : undefined);
 		if (update.hasRemarks) {
 			target.remark = update.remarks ?? undefined;
 		}

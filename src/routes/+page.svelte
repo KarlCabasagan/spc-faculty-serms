@@ -712,6 +712,7 @@
 		totalStudents={baselineStudents.length}
 		graduatingStudents={graduatingStudentCount}
 		dirtyCount={dirtyRows.length}
+		{invalidCellCount}
 		locking={lockingGrades}
 		errorMessage={lockError}
 		onCancel={() => {
