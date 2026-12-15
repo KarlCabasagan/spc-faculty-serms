@@ -2,10 +2,12 @@
 	import {
 		AlertCircle,
 		AlertTriangle,
+		Check,
 		ChevronDown,
 		ClipboardCheck,
 		Clock,
 		Download,
+		Eraser,
 		FileSpreadsheet,
 		FileText,
 		GraduationCap,
@@ -28,12 +30,32 @@
 		validateGradeValue
 	} from '#lib/grades';
 	import {
+		normalizePastedGradeCell,
 		parseClipboardMatrix,
 		planGradePaste,
 		shouldInterceptCellPaste,
-		type GradeCellPatch,
-		type PasteSelectionTarget
+		type GradeCellPatch
 	} from '#lib/grade-paste';
+	import {
+		cellKey,
+		createEmptySelection,
+		describeSelection,
+		extendSelectionByDelta,
+		getColumnSelectionState,
+		getRowSelectionState,
+		getSelectionTopLeftAnchor,
+		hasSelection,
+		isCellSelected,
+		isFullGridSelected,
+		planBulkCellUpdate,
+		selectCellRect,
+		selectColumnAction,
+		selectGridAll,
+		selectRowAction,
+		toggleSingleCell,
+		type CellCoord,
+		type GridSelectionState
+	} from '#lib/grade-selection';
 	import type {
 		AssignedClass,
 		GradePeriodKey,
@@ -43,10 +65,35 @@
 		RosterStudent
 	} from '#lib/types';
 
+	type BatchActionKind = 'paste' | 'bulk-edit' | 'bulk-clear';
+
 	interface PasteFeedback {
 		tone: 'saved' | 'dirty' | 'error';
 		message: string;
 	}
+
+	type DragSession =
+		| {
+				kind: 'cell';
+				start: CellCoord;
+				additive: boolean;
+				baseCells: Set<string>;
+				moved: boolean;
+		  }
+		| {
+				kind: 'row';
+				startRow: number;
+				additive: boolean;
+				baseCells: Set<string>;
+				moved: boolean;
+		  }
+		| {
+				kind: 'column';
+				startCol: number;
+				additive: boolean;
+				baseCells: Set<string>;
+				moved: boolean;
+		  };
 
 	let {
 		activeClass,
@@ -81,8 +128,16 @@
 		onSearchChange: (value: string) => void;
 		onCellChange: (studentId: string, period: GradePeriodKey, value: string) => void;
 		onRemarkChange?: (studentId: string, value: string) => void;
-		onBatchCellChange: (patches: GradeCellPatch[], previousValues?: GradeCellPatch[]) => void;
-		onUndoPaste: () => { restoredCount: number; restoredKeys: string[] } | null;
+		onBatchCellChange: (
+			patches: GradeCellPatch[],
+			previousValues?: GradeCellPatch[],
+			action?: BatchActionKind
+		) => void;
+		onUndoPaste: () => {
+			restoredCount: number;
+			restoredKeys: string[];
+			action?: BatchActionKind;
+		} | null;
 		onRevertCell: (studentId: string, period: GradePeriodKey) => void;
 		onRevertRemark?: (studentId: string) => void;
 		onPrintSheet?: (mode: GradeSheetMode, scope: GradeSheetScope) => void;
@@ -91,12 +146,19 @@
 	} = $props();
 
 	let tableEl = $state<HTMLTableElement | null>(null);
+	let gridRegionEl = $state<HTMLDivElement | null>(null);
+	let bulkInputEl = $state<HTMLInputElement | null>(null);
 	let toolbarMenusEl = $state<HTMLDivElement | null>(null);
 	let openMenu = $state<'print' | 'lock' | null>(null);
-	let selectionTarget = $state<PasteSelectionTarget>(null);
+	let selection = $state<GridSelectionState>(createEmptySelection());
+	let activeCell = $state<CellCoord | null>(null);
+	let bulkValue = $state('');
+	let bulkError = $state<string | null>(null);
+	let isDraggingSelection = $state(false);
 	let pasteFeedback = $state<PasteFeedback | null>(null);
 	let recentlyPastedKeys = $state<Set<string>>(new Set());
-	let suppressNextFocusClear = false;
+	let dragSession: DragSession | null = null;
+	let suppressNextHeaderClick = false;
 	let flashTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const baselineById = $derived(new Map(baselineStudents.map((s) => [s.id, s])));
@@ -147,7 +209,12 @@
 	$effect(() => {
 		const _resetKey = `${activeClass.code}::${activeClass.section}::${resetToken}`;
 		void _resetKey;
-		selectionTarget = null;
+		selection = createEmptySelection();
+		activeCell = null;
+		bulkValue = '';
+		bulkError = null;
+		dragSession = null;
+		isDraggingSelection = false;
 		pasteFeedback = null;
 		recentlyPastedKeys = new Set();
 		openMenu = null;
@@ -156,7 +223,10 @@
 	$effect(() => {
 		const _query = searchQuery;
 		void _query;
-		selectionTarget = null;
+		selection = createEmptySelection();
+		activeCell = null;
+		bulkValue = '';
+		bulkError = null;
 	});
 
 	$effect(() => {
@@ -168,21 +238,20 @@
 		};
 	});
 
-	const activeTargetHint = $derived.by(() => {
-		const target = selectionTarget;
-		if (!target) return null;
-		if (target.type === 'grid') {
-			return `Target: Full grade grid (${filteredStudents.length} × ${GRADE_PERIODS.length}) — press Ctrl+V to paste`;
-		}
-		if (target.type === 'column') {
-			const label = GRADE_PERIODS[target.colIdx]?.label ?? 'Column';
-			return `Target: ${label} column (all ${filteredStudents.length} ${filteredStudents.length === 1 ? 'row' : 'rows'}) — press Ctrl+V to paste`;
-		}
-		const rowIdx = filteredStudents.findIndex((s) => s.id === target.studentId);
-		const student = rowIdx >= 0 ? filteredStudents[rowIdx] : null;
-		const displayRow = rowIdx >= 0 ? rowIdx + 1 : target.rowIdx + 1;
-		return `Target: Row ${displayRow}${student ? ` (${student.name})` : ''} — press Ctrl+V to paste`;
-	});
+	function isCellLockedAt(rowIdx: number, colIdx: number): boolean {
+		const student = filteredStudents[rowIdx];
+		const period = GRADE_PERIODS[colIdx]?.key;
+		if (!student || !period) return true;
+		return isPeriodLockedForStudent(activeClass, student, period).locked;
+	}
+
+	const hasActiveSelection = $derived(hasSelection(selection));
+	const selectionSummary = $derived(
+		describeSelection(selection, filteredStudents, isCellLockedAt)
+	);
+	const gridSelected = $derived(
+		isFullGridSelected(selection, filteredStudents.length, GRADE_PERIODS.length, isCellLockedAt)
+	);
 
 	function normalized(val: string | undefined): string {
 		return (val ?? '').trim();
@@ -229,8 +298,8 @@
 		return { locked: false };
 	}
 
-	function focusCell(rowIdx: number, colIdx: number, step = 1) {
-		if (!tableEl) return;
+	function focusCell(rowIdx: number, colIdx: number, step = 1): boolean {
+		if (!tableEl) return false;
 		let candidate = rowIdx;
 		while (candidate >= 0 && candidate < filteredStudents.length) {
 			const nextInput = tableEl.querySelector<HTMLInputElement>(
@@ -239,11 +308,12 @@
 			if (nextInput && !nextInput.disabled) {
 				nextInput.focus();
 				nextInput.select();
-				return;
+				return true;
 			}
-			if (step === 0) return;
+			if (step === 0) return false;
 			candidate += step;
 		}
+		return false;
 	}
 
 	function focusRemarkCell(rowIdx: number, step = 1) {
@@ -274,57 +344,399 @@
 		}, 1100);
 	}
 
-	function getTargetAnchor(target: PasteSelectionTarget): { rowIdx: number; colIdx: number } | null {
-		if (!target || filteredStudents.length === 0) return null;
-		if (target.type === 'grid') return { rowIdx: 0, colIdx: 0 };
-		if (target.type === 'column') return { rowIdx: 0, colIdx: target.colIdx };
-		const foundIdx = filteredStudents.findIndex((s) => s.id === target.studentId);
-		if (foundIdx === -1) return null;
-		return { rowIdx: foundIdx, colIdx: 0 };
+	function clearSelection() {
+		selection = createEmptySelection();
+		bulkValue = '';
+		bulkError = null;
 	}
 
-	function isCellTargeted(studentId: string, colIdx: number): boolean {
-		if (!selectionTarget) return false;
-		if (selectionTarget.type === 'grid') return true;
-		if (selectionTarget.type === 'column') return selectionTarget.colIdx === colIdx;
-		return selectionTarget.studentId === studentId;
+	function scrollCellIntoView(rowIdx: number, colIdx: number) {
+		const input = tableEl?.querySelector<HTMLInputElement>(
+			`input[data-row-idx="${rowIdx}"][data-col-idx="${colIdx}"]`
+		);
+		input?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 	}
 
-	function selectTarget(nextTarget: PasteSelectionTarget) {
-		if (filteredStudents.length === 0 || !nextTarget || activeClass.locked) return;
+	function focusHorizontalCell(rowIdx: number, colIdx: number, step: 1 | -1): boolean {
+		if (!tableEl) return false;
+		let candidate = colIdx;
+		while (candidate >= 0 && candidate < GRADE_PERIODS.length) {
+			const nextInput = tableEl.querySelector<HTMLInputElement>(
+				`input[data-row-idx="${rowIdx}"][data-col-idx="${candidate}"]`
+			);
+			if (nextInput && !nextInput.disabled) {
+				nextInput.focus();
+				nextInput.select();
+				return true;
+			}
+			candidate += step;
+		}
+		return false;
+	}
 
-		const isSame =
-			(nextTarget.type === 'grid' && selectionTarget?.type === 'grid') ||
-			(nextTarget.type === 'column' &&
-				selectionTarget?.type === 'column' &&
-				nextTarget.colIdx === selectionTarget.colIdx) ||
-			(nextTarget.type === 'row' &&
-				selectionTarget?.type === 'row' &&
-				nextTarget.studentId === selectionTarget.studentId);
+	function getFocusedGradeCell(): CellCoord | null {
+		const activeEl = document.activeElement;
+		if (!(activeEl instanceof HTMLInputElement)) return null;
+		const r = activeEl.dataset.rowIdx;
+		const c = activeEl.dataset.colIdx;
+		if (r === undefined || c === undefined) return null;
+		const rowIdx = Number.parseInt(r, 10);
+		const colIdx = Number.parseInt(c, 10);
+		if (!Number.isInteger(rowIdx) || !Number.isInteger(colIdx)) return null;
+		return { rowIdx, colIdx };
+	}
 
-		if (isSame) {
-			selectionTarget = null;
+	function handleCellMousedown(event: MouseEvent, rowIdx: number, colIdx: number) {
+		if (event.button !== 0 || activeClass.locked || isCellLockedAt(rowIdx, colIdx)) return;
+
+		if (event.shiftKey) {
+			event.preventDefault();
+			const anchor = selection.anchor ?? activeCell ?? { rowIdx, colIdx };
+			const base = event.ctrlKey || event.metaKey ? selection.cells : undefined;
+			selection = selectCellRect(
+				anchor,
+				{ rowIdx, colIdx },
+				filteredStudents.length,
+				GRADE_PERIODS.length,
+				isCellLockedAt,
+				base
+			);
+			bulkError = null;
+			gridRegionEl?.focus({ preventScroll: true });
 			return;
 		}
 
-		selectionTarget = nextTarget;
-		const anchor = getTargetAnchor(nextTarget);
-		if (!anchor) return;
+		if (event.ctrlKey || event.metaKey) {
+			event.preventDefault();
+			const seedCell = getFocusedGradeCell();
+			const baseCells = new Set<string>(selection.cells);
+			if (
+				selection.cells.size === 0 &&
+				seedCell &&
+				(seedCell.rowIdx !== rowIdx || seedCell.colIdx !== colIdx) &&
+				!isCellLockedAt(seedCell.rowIdx, seedCell.colIdx)
+			) {
+				baseCells.add(cellKey(seedCell.rowIdx, seedCell.colIdx));
+			}
+			selection = toggleSingleCell(selection, { rowIdx, colIdx }, isCellLockedAt, seedCell);
+			dragSession = {
+				kind: 'cell',
+				start: { rowIdx, colIdx },
+				additive: true,
+				baseCells,
+				moved: false
+			};
+			bulkError = null;
+			gridRegionEl?.focus({ preventScroll: true });
+			return;
+		}
 
-		suppressNextFocusClear = true;
-		focusCell(anchor.rowIdx, anchor.colIdx, 1);
-		queueMicrotask(() => {
-			suppressNextFocusClear = false;
+		dragSession = {
+			kind: 'cell',
+			start: { rowIdx, colIdx },
+			additive: false,
+			baseCells: new Set<string>(),
+			moved: false
+		};
+	}
+
+	function handleCellMouseenter(rowIdx: number, colIdx: number) {
+		if (!dragSession || dragSession.kind !== 'cell') return;
+		if (
+			!dragSession.moved &&
+			(rowIdx !== dragSession.start.rowIdx || colIdx !== dragSession.start.colIdx)
+		) {
+			dragSession.moved = true;
+			isDraggingSelection = true;
+			window.getSelection()?.removeAllRanges();
+			gridRegionEl?.focus({ preventScroll: true });
+		}
+		if (!dragSession.moved) return;
+
+		if (
+			!dragSession.additive &&
+			rowIdx === dragSession.start.rowIdx &&
+			colIdx === dragSession.start.colIdx
+		) {
+			selection = createEmptySelection();
+			return;
+		}
+
+		selection = selectCellRect(
+			dragSession.start,
+			{ rowIdx, colIdx },
+			filteredStudents.length,
+			GRADE_PERIODS.length,
+			isCellLockedAt,
+			dragSession.additive ? dragSession.baseCells : undefined
+		);
+		bulkError = null;
+	}
+
+	function handleColumnHeaderMousedown(event: MouseEvent, colIdx: number, locked: boolean) {
+		if (event.button !== 0 || locked || filteredStudents.length === 0) return;
+		if (event.shiftKey || event.ctrlKey || event.metaKey) {
+			event.preventDefault();
+		}
+		dragSession = {
+			kind: 'column',
+			startCol: colIdx,
+			additive: event.ctrlKey || event.metaKey,
+			baseCells: new Set<string>(selection.cells),
+			moved: false
+		};
+	}
+
+	function handleColumnHeaderMouseenter(colIdx: number) {
+		if (!dragSession || dragSession.kind !== 'column') return;
+		if (!dragSession.moved && colIdx !== dragSession.startCol) {
+			dragSession.moved = true;
+			isDraggingSelection = true;
+			window.getSelection()?.removeAllRanges();
+			gridRegionEl?.focus({ preventScroll: true });
+		}
+		if (!dragSession.moved) return;
+
+		selection = selectCellRect(
+			{ rowIdx: 0, colIdx: dragSession.startCol },
+			{ rowIdx: filteredStudents.length - 1, colIdx },
+			filteredStudents.length,
+			GRADE_PERIODS.length,
+			isCellLockedAt,
+			dragSession.additive ? dragSession.baseCells : undefined
+		);
+		selection = {
+			...selection,
+			headerAnchor: { type: 'column', colIdx: dragSession.startCol }
+		};
+		bulkError = null;
+	}
+
+	function handleColumnHeaderClick(event: MouseEvent, colIdx: number, locked: boolean) {
+		if (suppressNextHeaderClick) {
+			suppressNextHeaderClick = false;
+			return;
+		}
+		if (locked || filteredStudents.length === 0) return;
+		const mode = event.shiftKey
+			? 'range'
+			: event.ctrlKey || event.metaKey
+				? 'toggle'
+				: 'replace';
+		selection = selectColumnAction(
+			selection,
+			colIdx,
+			filteredStudents.length,
+			GRADE_PERIODS.length,
+			mode,
+			isCellLockedAt
+		);
+		bulkError = null;
+		if (hasSelection(selection)) {
+			gridRegionEl?.focus({ preventScroll: true });
+		}
+	}
+
+	function handleRowHeaderMousedown(event: MouseEvent, rowIdx: number, locked: boolean) {
+		if (event.button !== 0 || locked || filteredStudents.length === 0) return;
+		if (event.shiftKey || event.ctrlKey || event.metaKey) {
+			event.preventDefault();
+		}
+		dragSession = {
+			kind: 'row',
+			startRow: rowIdx,
+			additive: event.ctrlKey || event.metaKey,
+			baseCells: new Set<string>(selection.cells),
+			moved: false
+		};
+	}
+
+	function handleRowHeaderMouseenter(rowIdx: number) {
+		if (!dragSession || dragSession.kind !== 'row') return;
+		if (!dragSession.moved && rowIdx !== dragSession.startRow) {
+			dragSession.moved = true;
+			isDraggingSelection = true;
+			window.getSelection()?.removeAllRanges();
+			gridRegionEl?.focus({ preventScroll: true });
+		}
+		if (!dragSession.moved) return;
+
+		selection = selectCellRect(
+			{ rowIdx: dragSession.startRow, colIdx: 0 },
+			{ rowIdx, colIdx: GRADE_PERIODS.length - 1 },
+			filteredStudents.length,
+			GRADE_PERIODS.length,
+			isCellLockedAt,
+			dragSession.additive ? dragSession.baseCells : undefined
+		);
+		selection = {
+			...selection,
+			headerAnchor: { type: 'row', rowIdx: dragSession.startRow }
+		};
+		bulkError = null;
+	}
+
+	function handleRowHeaderClick(event: MouseEvent, rowIdx: number, locked: boolean) {
+		if (suppressNextHeaderClick) {
+			suppressNextHeaderClick = false;
+			return;
+		}
+		if (locked || filteredStudents.length === 0) return;
+		const mode = event.shiftKey
+			? 'range'
+			: event.ctrlKey || event.metaKey
+				? 'toggle'
+				: 'replace';
+		selection = selectRowAction(
+			selection,
+			rowIdx,
+			filteredStudents.length,
+			GRADE_PERIODS.length,
+			mode,
+			isCellLockedAt
+		);
+		bulkError = null;
+		if (hasSelection(selection)) {
+			gridRegionEl?.focus({ preventScroll: true });
+		}
+	}
+
+	function handleCornerClick() {
+		if (filteredStudents.length === 0 || activeClass.locked) return;
+		selection = selectGridAll(
+			selection,
+			filteredStudents.length,
+			GRADE_PERIODS.length,
+			isCellLockedAt
+		);
+		bulkError = null;
+		if (hasSelection(selection)) {
+			gridRegionEl?.focus({ preventScroll: true });
+		}
+	}
+
+	function handleCellFocus(rowIdx?: number, colIdx?: number) {
+		if (rowIdx !== undefined && colIdx !== undefined) {
+			activeCell = { rowIdx, colIdx };
+		}
+		if (hasSelection(selection)) {
+			clearSelection();
+		}
+	}
+
+	function handleBulkInput(event: Event & { currentTarget: HTMLInputElement }) {
+		const input = event.currentTarget;
+		const sanitized = sanitizeGradeInput(input.value);
+		if (input.value !== sanitized) {
+			input.value = sanitized;
+		}
+		bulkValue = sanitized;
+		bulkError = null;
+	}
+
+	function applyBulkValue(rawValue: string, action: BatchActionKind = 'bulk-edit') {
+		if (!hasSelection(selection) || filteredStudents.length === 0) return;
+		const validation = validateGradeValue(rawValue);
+		if (!validation.ok || validation.value === null) {
+			bulkError = !validation.ok
+				? validation.error
+				: 'Enter a numeric grade (e.g. 1.50) or FA.';
+			bulkInputEl?.focus();
+			return;
+		}
+
+		const plan = planBulkCellUpdate({
+			state: selection,
+			visibleStudents: filteredStudents,
+			nextValue: validation.value,
+			isCellLocked: (student, period) =>
+				isPeriodLockedForStudent(activeClass, student, period).locked
 		});
-	}
 
-	function handleCellFocus() {
-		if (suppressNextFocusClear) {
-			suppressNextFocusClear = false;
+		bulkError = null;
+		if (plan.targetCount === 0) {
+			pasteFeedback = {
+				tone: 'dirty',
+				message: 'No editable cells in current selection.'
+			};
 			return;
 		}
-		if (selectionTarget !== null) {
-			selectionTarget = null;
+
+		if (plan.changedCount === 0) {
+			pasteFeedback = {
+				tone: 'dirty',
+				message: `Selected ${plan.targetCount === 1 ? 'cell already has' : 'cells already have'} ${validation.value}.`
+			};
+			gridRegionEl?.focus({ preventScroll: true });
+			return;
+		}
+
+		const touchedKeys = plan.patches.map((p) => `${p.studentId}::${p.period}`);
+		onBatchCellChange(plan.patches, plan.previousValues, action);
+		triggerPasteFlash(touchedKeys);
+		bulkValue = '';
+
+		const suffix = searchQuery.trim() !== '' ? ' · Filtered view' : '';
+		pasteFeedback = {
+			tone: 'saved',
+			message:
+				action === 'paste'
+					? `Pasted ${validation.value} into ${plan.changedCount} selected ${plan.changedCount === 1 ? 'cell' : 'cells'}${suffix}.`
+					: `Updated ${plan.changedCount} ${plan.changedCount === 1 ? 'cell' : 'cells'} to ${validation.value}${suffix}.`
+		};
+		gridRegionEl?.focus({ preventScroll: true });
+	}
+
+	function clearSelectedCells(action: BatchActionKind = 'bulk-clear') {
+		if (!hasSelection(selection) || filteredStudents.length === 0) return;
+		const plan = planBulkCellUpdate({
+			state: selection,
+			visibleStudents: filteredStudents,
+			nextValue: undefined,
+			isCellLocked: (student, period) =>
+				isPeriodLockedForStudent(activeClass, student, period).locked
+		});
+
+		bulkError = null;
+		if (plan.targetCount === 0) {
+			pasteFeedback = {
+				tone: 'dirty',
+				message: 'No editable cells in current selection.'
+			};
+			return;
+		}
+
+		if (plan.changedCount === 0) {
+			pasteFeedback = {
+				tone: 'dirty',
+				message: `Selected ${plan.targetCount === 1 ? 'cell is' : 'cells are'} already empty.`
+			};
+			gridRegionEl?.focus({ preventScroll: true });
+			return;
+		}
+
+		const touchedKeys = plan.patches.map((p) => `${p.studentId}::${p.period}`);
+		onBatchCellChange(plan.patches, plan.previousValues, action);
+		triggerPasteFlash(touchedKeys);
+
+		const suffix = searchQuery.trim() !== '' ? ' · Filtered view' : '';
+		pasteFeedback = {
+			tone: 'saved',
+			message: `Cleared ${plan.changedCount} ${plan.changedCount === 1 ? 'cell' : 'cells'}${suffix}.`
+		};
+		gridRegionEl?.focus({ preventScroll: true });
+	}
+
+	function handleBulkInputKeydown(event: KeyboardEvent & { currentTarget: HTMLInputElement }) {
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			applyBulkValue(bulkValue, 'bulk-edit');
+			return;
+		}
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			clearSelection();
+			gridRegionEl?.focus({ preventScroll: true });
 		}
 	}
 
@@ -333,8 +745,8 @@
 		studentId: string,
 		period: GradePeriodKey
 	) {
-		if (selectionTarget !== null) {
-			selectionTarget = null;
+		if (hasSelection(selection)) {
+			clearSelection();
 		}
 		const input = event.currentTarget;
 		const sanitized = sanitizeGradeInput(input.value);
@@ -348,8 +760,8 @@
 		event: Event & { currentTarget: HTMLInputElement },
 		studentId: string
 	) {
-		if (selectionTarget !== null) {
-			selectionTarget = null;
+		if (hasSelection(selection)) {
+			clearSelection();
 		}
 		const input = event.currentTarget;
 		const sanitized = sanitizeRemarkInput(input.value);
@@ -390,10 +802,11 @@
 			const pastedCellKeys = plan.patches.map((p) => `${p.studentId}::${p.period}`);
 			onBatchCellChange(
 				plan.patches,
-				plan.previousValues.length > 0 ? plan.previousValues : undefined
+				plan.previousValues.length > 0 ? plan.previousValues : undefined,
+				'paste'
 			);
 			triggerPasteFlash(pastedCellKeys);
-			selectionTarget = null;
+			clearSelection();
 
 			if (showSummaryBanner) {
 				const parts = [
@@ -437,7 +850,7 @@
 			return;
 		}
 
-		selectionTarget = null;
+		clearSelection();
 		if (plan.skippedLockedCount > 0 && plan.skippedInvalid.length === 0) {
 			pasteFeedback = {
 				tone: 'dirty',
@@ -471,7 +884,7 @@
 		const plainText = event.clipboardData?.getData('text/plain') ?? '';
 		const htmlText = event.clipboardData?.getData('text/html') ?? '';
 		const input = event.currentTarget;
-		const hasSelectionTarget = selectionTarget !== null;
+		const hasSelectionTarget = hasSelection(selection);
 
 		if (
 			!shouldInterceptCellPaste({
@@ -487,35 +900,64 @@
 		}
 
 		event.preventDefault();
-		const targetAnchor = getTargetAnchor(selectionTarget);
+		const targetAnchor = getSelectionTopLeftAnchor(selection);
 		const startRow = targetAnchor ? targetAnchor.rowIdx : rowIdx;
 		const startCol = targetAnchor ? targetAnchor.colIdx : colIdx;
 		applyPasteAtAnchor(plainText, htmlText, startRow, startCol, hasSelectionTarget);
 	}
 
 	function handleWindowPaste(event: ClipboardEvent) {
-		if (selectionTarget === null || loadingRoster || filteredStudents.length === 0) return;
+		if (!hasSelection(selection) || loadingRoster || filteredStudents.length === 0) return;
 		const target = event.target;
 		if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
 		if (document.querySelector('[role="dialog"]')) return;
 
-		const anchor = getTargetAnchor(selectionTarget);
-		if (!anchor) return;
-
 		event.preventDefault();
 		const plainText = event.clipboardData?.getData('text/plain') ?? '';
 		const htmlText = event.clipboardData?.getData('text/html') ?? '';
+		const matrix = parseClipboardMatrix(plainText, htmlText);
+
+		if (matrix.length === 0) {
+			pasteFeedback = {
+				tone: 'error',
+				message: 'Clipboard was empty — nothing pasted.'
+			};
+			return;
+		}
+
+		if (matrix.length === 1 && matrix[0]?.length === 1) {
+			const normalized = normalizePastedGradeCell(matrix[0][0]);
+			if (normalized.kind === 'valid') {
+				applyBulkValue(normalized.value, 'paste');
+			} else if (normalized.kind === 'empty') {
+				clearSelectedCells('paste');
+			} else {
+				pasteFeedback = {
+					tone: 'error',
+					message: `No cells pasted — unrecognizable value "${normalized.raw}" (numeric grades up to 5 chars or FA only).`
+				};
+			}
+			return;
+		}
+
+		const anchor = getSelectionTopLeftAnchor(selection);
+		if (!anchor) return;
 		applyPasteAtAnchor(plainText, htmlText, anchor.rowIdx, anchor.colIdx, true);
 	}
 
 	function handleUndo() {
 		const result = onUndoPaste();
 		if (!result) return;
-		selectionTarget = null;
 		triggerPasteFlash(result.restoredKeys);
+		const label =
+			result.action === 'bulk-clear'
+				? 'Undid clear'
+				: result.action === 'bulk-edit'
+					? 'Undid bulk edit'
+					: 'Undid paste';
 		pasteFeedback = {
 			tone: 'saved',
-			message: `Undid paste — restored ${result.restoredCount} ${result.restoredCount === 1 ? 'cell' : 'cells'}.`
+			message: `${label} — restored ${result.restoredCount} ${result.restoredCount === 1 ? 'cell' : 'cells'}.`
 		};
 	}
 
@@ -527,6 +969,33 @@
 		}
 	}
 
+	function handleWindowMouseup() {
+		if (!dragSession) return;
+		const session = dragSession;
+		dragSession = null;
+		isDraggingSelection = false;
+
+		if (session.moved && (session.kind === 'row' || session.kind === 'column')) {
+			suppressNextHeaderClick = true;
+			queueMicrotask(() => {
+				suppressNextHeaderClick = false;
+			});
+		} else if (
+			session.kind === 'cell' &&
+			!session.moved &&
+			!session.additive &&
+			hasSelection(selection)
+		) {
+			clearSelection();
+		}
+	}
+
+	function handleWindowBlur() {
+		if (!dragSession) return;
+		dragSession = null;
+		isDraggingSelection = false;
+	}
+
 	function handleWindowKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {
 			if (openMenu !== null) {
@@ -534,28 +1003,129 @@
 				openMenu = null;
 				return;
 			}
-			if (selectionTarget !== null) {
+			if (hasSelection(selection)) {
 				if (!document.querySelector('[role="dialog"]')) {
 					event.preventDefault();
-					selectionTarget = null;
+					clearSelection();
+					gridRegionEl?.focus({ preventScroll: true });
 				}
 				return;
 			}
 		}
 
+		if (document.querySelector('[role="dialog"]')) return;
+
+		const activeEl = document.activeElement;
 		const isUndoKey =
 			(event.ctrlKey || event.metaKey) &&
 			!event.shiftKey &&
 			!event.altKey &&
 			event.key.toLowerCase() === 'z';
-		if (!isUndoKey || !canUndoPaste || !canShortcutUndo) return;
+		if (isUndoKey && canUndoPaste && canShortcutUndo) {
+			if (
+				activeEl instanceof HTMLInputElement &&
+				(activeEl.type === 'search' ||
+					activeEl.dataset.remarkRowIdx !== undefined ||
+					(activeEl === bulkInputEl && bulkValue.length > 0))
+			) {
+				return;
+			}
+			event.preventDefault();
+			handleUndo();
+			return;
+		}
 
-		const activeEl = document.activeElement;
-		if (activeEl instanceof HTMLInputElement && activeEl.type === 'search') return;
-		if (document.querySelector('[role="dialog"]')) return;
+		if (!hasSelection(selection) || loadingRoster || filteredStudents.length === 0) return;
 
-		event.preventDefault();
-		handleUndo();
+		const isEditingTextInput =
+			activeEl instanceof HTMLInputElement ||
+			activeEl instanceof HTMLTextAreaElement ||
+			activeEl instanceof HTMLSelectElement;
+		if (isEditingTextInput) return;
+
+		if (
+			(event.key === 'Delete' || event.key === 'Backspace') &&
+			!event.ctrlKey &&
+			!event.metaKey &&
+			!event.altKey
+		) {
+			event.preventDefault();
+			clearSelectedCells('bulk-clear');
+			return;
+		}
+
+		const arrowDelta: Record<string, [number, number]> = {
+			ArrowUp: [-1, 0],
+			ArrowDown: [1, 0],
+			ArrowLeft: [0, -1],
+			ArrowRight: [0, 1]
+		};
+		const delta = arrowDelta[event.key];
+		if (delta && !event.ctrlKey && !event.metaKey && !event.altKey) {
+			event.preventDefault();
+			const [dRow, dCol] = delta;
+			if (event.shiftKey) {
+				const startCoord = selection.anchor ?? activeCell ?? { rowIdx: 0, colIdx: 0 };
+				const res = extendSelectionByDelta(
+					selection,
+					startCoord,
+					dRow,
+					dCol,
+					filteredStudents.length,
+					GRADE_PERIODS.length,
+					isCellLockedAt
+				);
+				if (res.collapsedToSingle) {
+					clearSelection();
+					focusCell(res.focus.rowIdx, res.focus.colIdx, 0);
+				} else {
+					selection = res.state;
+					bulkError = null;
+					scrollCellIntoView(res.focus.rowIdx, res.focus.colIdx);
+				}
+				return;
+			}
+
+			const base = selection.focus ?? selection.anchor ?? { rowIdx: 0, colIdx: 0 };
+			clearSelection();
+			if (dRow !== 0) {
+				const moved = tableEl?.querySelector<HTMLInputElement>(
+					`input[data-row-idx="${base.rowIdx + dRow}"][data-col-idx="${base.colIdx}"]`
+				);
+				if (moved && !moved.disabled) {
+					moved.focus();
+					moved.select();
+				} else {
+					focusCell(base.rowIdx + dRow, base.colIdx, dRow) ||
+						focusCell(base.rowIdx, base.colIdx, 0);
+				}
+			} else {
+				const moved = focusHorizontalCell(
+					base.rowIdx,
+					base.colIdx + dCol,
+					dCol > 0 ? 1 : -1
+				);
+				if (!moved) {
+					focusCell(base.rowIdx, base.colIdx, 0);
+				}
+			}
+			return;
+		}
+
+		if (
+			!event.ctrlKey &&
+			!event.metaKey &&
+			!event.altKey &&
+			/^[0-9.fF]$/.test(event.key)
+		) {
+			event.preventDefault();
+			bulkValue = sanitizeGradeInput(event.key);
+			bulkError = null;
+			queueMicrotask(() => {
+				bulkInputEl?.focus();
+				bulkInputEl?.setSelectionRange(bulkValue.length, bulkValue.length);
+			});
+		}
 	}
 
 	function handleKeydown(
@@ -565,6 +1135,51 @@
 		studentId: string,
 		period: GradePeriodKey
 	) {
+		if (
+			event.shiftKey &&
+			!event.ctrlKey &&
+			!event.metaKey &&
+			!event.altKey &&
+			(event.key === 'ArrowUp' ||
+				event.key === 'ArrowDown' ||
+				event.key === 'ArrowLeft' ||
+				event.key === 'ArrowRight')
+		) {
+			const input = event.currentTarget;
+			const isHoriz = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+			const isAllSelected =
+				input.selectionStart === 0 && input.selectionEnd === input.value.length;
+			const atEdge =
+				(event.key === 'ArrowLeft' && input.selectionStart === 0 && input.selectionEnd === 0) ||
+				(event.key === 'ArrowRight' &&
+					input.selectionStart === input.value.length &&
+					input.selectionEnd === input.value.length);
+
+			if (!isHoriz || input.value === '' || isAllSelected || atEdge) {
+				event.preventDefault();
+				const dRow = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+				const dCol = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+				const res = extendSelectionByDelta(
+					selection,
+					{ rowIdx, colIdx },
+					dRow,
+					dCol,
+					filteredStudents.length,
+					GRADE_PERIODS.length,
+					isCellLockedAt
+				);
+				if (res.collapsedToSingle) {
+					clearSelection();
+				} else {
+					selection = res.state;
+					bulkError = null;
+					gridRegionEl?.focus({ preventScroll: true });
+					scrollCellIntoView(res.focus.rowIdx, res.focus.colIdx);
+				}
+				return;
+			}
+		}
+
 		if (event.key === 'Enter' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 			event.preventDefault();
 			const delta = event.key === 'ArrowUp' || (event.key === 'Enter' && event.shiftKey) ? -1 : 1;
@@ -574,8 +1189,8 @@
 
 		if (event.key === 'Escape') {
 			event.preventDefault();
-			if (selectionTarget !== null) {
-				selectionTarget = null;
+			if (hasSelection(selection)) {
+				clearSelection();
 				return;
 			}
 			const input = event.currentTarget;
@@ -628,6 +1243,8 @@
 	onpaste={handleWindowPaste}
 	onkeydown={handleWindowKeydown}
 	onclick={handleWindowClick}
+	onmouseup={handleWindowMouseup}
+	onblur={handleWindowBlur}
 />
 
 <section aria-label="Class grade ledger" class="rounded-xl border border-hairline bg-surface">
@@ -969,19 +1586,87 @@
 		</div>
 	{/if}
 
-	{#if activeTargetHint}
+	{#if hasActiveSelection && selectionSummary}
 		<div
-			role="status"
-			class="flex flex-wrap items-center justify-between gap-2 border-b border-crimson-border/70 bg-crimson-tint px-4 py-2 text-xs font-medium text-crimson-hover sm:px-5"
+			role="region"
+			aria-label="Bulk selection actions"
+			class="flex flex-wrap items-center justify-between gap-2.5 border-b border-crimson-border/70 bg-crimson-tint px-4 py-2 text-xs text-crimson sm:px-5"
 		>
-			<span class="tabular-nums">{activeTargetHint}</span>
-			<button
-				type="button"
-				onclick={() => (selectionTarget = null)}
-				class="btn-press rounded border border-crimson-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-crimson hover:bg-crimson-tint"
-			>
-				Clear (Esc)
-			</button>
+			<div class="flex flex-wrap items-center gap-2">
+				<span class="font-semibold tabular-nums">{selectionSummary}</span>
+				{#if searchQuery.trim() !== ''}
+					<span
+						class="rounded-full border border-crimson-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-crimson"
+					>
+						Filtered view
+					</span>
+				{/if}
+				{#if bulkError}
+					<span class="font-medium text-error-fg" role="alert">{bulkError}</span>
+				{/if}
+			</div>
+
+			<div class="flex flex-wrap items-center gap-1.5">
+				<form
+					class="flex items-center gap-1.5"
+					onsubmit={(e) => {
+						e.preventDefault();
+						applyBulkValue(bulkValue, 'bulk-edit');
+					}}
+				>
+					<input
+						bind:this={bulkInputEl}
+						type="text"
+						inputmode="text"
+						autocapitalize="characters"
+						spellcheck={false}
+						maxlength={5}
+						value={bulkValue}
+						oninput={handleBulkInput}
+						onkeydown={handleBulkInputKeydown}
+						placeholder="1.50 / FA"
+						aria-label="Grade value to apply to selected cells"
+						class="h-7 w-24 rounded-md border bg-surface px-2 text-center font-mono text-xs text-ink tabular-nums placeholder:text-ink-muted/75 focus:border-crimson focus:outline-none focus:ring-2 focus:ring-crimson/20 {bulkError
+							? 'border-error-fg bg-error-bg text-error-fg'
+							: 'border-crimson-border'}"
+					/>
+					<button
+						type="submit"
+						disabled={bulkValue.trim() === ''}
+						class="btn-press inline-flex h-7 items-center gap-1 rounded-md bg-crimson px-2.5 text-[11px] font-semibold text-white hover:bg-crimson-hover disabled:cursor-not-allowed disabled:opacity-55"
+					>
+						<Check class="h-3 w-3" strokeWidth={2.2} />
+						<span>Apply</span>
+					</button>
+				</form>
+
+				<button
+					type="button"
+					onclick={() => applyBulkValue('FA', 'bulk-edit')}
+					title="Set all selected cells to FA"
+					class="btn-press inline-flex h-7 items-center rounded-md border border-crimson-border bg-surface px-2 font-mono text-[11px] font-semibold text-crimson hover:bg-subtle"
+				>
+					FA
+				</button>
+
+				<button
+					type="button"
+					onclick={() => clearSelectedCells('bulk-clear')}
+					title="Clear all selected cells (Delete / Backspace)"
+					class="btn-press inline-flex h-7 items-center gap-1 rounded-md border border-crimson-border bg-surface px-2.5 text-[11px] font-semibold text-crimson hover:border-error-border hover:bg-error-bg hover:text-error-fg"
+				>
+					<Eraser class="h-3 w-3" strokeWidth={2} />
+					<span>Clear cells</span>
+				</button>
+
+				<button
+					type="button"
+					onclick={clearSelection}
+					class="btn-press inline-flex h-7 items-center rounded-md border border-crimson-border/80 bg-surface/85 px-2 text-[11px] font-medium text-crimson hover:bg-surface"
+				>
+					Deselect (Esc)
+				</button>
+			</div>
 		</div>
 	{/if}
 
@@ -1054,22 +1739,26 @@
 			</div>
 		{:else}
 			<!-- Desktop & Tablet Ledger Table -->
-			<div class="hidden md:block">
-				<table bind:this={tableEl} class="w-full min-w-[880px] border-collapse text-left">
+			<div bind:this={gridRegionEl} tabindex="-1" class="hidden outline-none md:block">
+				<table
+					bind:this={tableEl}
+					class="w-full min-w-[880px] border-collapse text-left {isDraggingSelection
+						? 'select-none'
+						: ''}"
+				>
 					<thead class="sticky top-0 z-10 border-b border-border-strong bg-subtle">
 						<tr class="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
 							<th scope="col" class="w-12 p-0 text-center">
 								<button
 									type="button"
 									disabled={Boolean(activeClass.locked)}
-									onclick={() => selectTarget({ type: 'grid' })}
-									aria-pressed={selectionTarget?.type === 'grid'}
-									aria-label="Select all visible grade cells for pasting"
+									onclick={handleCornerClick}
+									aria-pressed={gridSelected}
+									aria-label="Select all visible editable grade cells"
 									title={activeClass.locked
 										? 'Section is locked'
-										: 'Select all visible grade cells, then press Ctrl+V to paste'}
-									class="flex h-full w-full items-center justify-center px-3 py-2.5 transition-colors enabled:hover:bg-crimson-tint/60 enabled:hover:text-crimson disabled:cursor-not-allowed disabled:opacity-60 {selectionTarget?.type ===
-									'grid'
+										: 'Select all visible grade cells to edit, clear, or paste'}
+									class="flex h-full w-full select-none items-center justify-center px-3 py-2.5 transition-colors enabled:hover:bg-crimson-tint/60 enabled:hover:text-crimson disabled:cursor-not-allowed disabled:opacity-60 {gridSelected
 										? 'border-b-2 border-b-crimson bg-crimson-tint text-crimson'
 										: ''}"
 								>
@@ -1078,24 +1767,36 @@
 							</th>
 							<th scope="col" class="min-w-[230px] px-4 py-2.5">Student</th>
 							{#each GRADE_PERIODS as period, colIdx (period.key)}
-								{@const colSelected =
-									selectionTarget?.type === 'column' && selectionTarget.colIdx === colIdx}
+								{@const colState = getColumnSelectionState(
+									selection,
+									colIdx,
+									filteredStudents.length,
+									isCellLockedAt
+								)}
 								{@const colLock = getColumnHeaderLock(period.key)}
-								<th scope="col" class="w-24 p-0 text-center">
+								<th
+									scope="col"
+									class="w-24 p-0 text-center"
+									onmouseenter={() => handleColumnHeaderMouseenter(colIdx)}
+								>
 									<button
 										type="button"
 										disabled={colLock.locked}
-										onclick={() => selectTarget({ type: 'column', colIdx })}
-										aria-pressed={colSelected}
+										onmousedown={(e) => handleColumnHeaderMousedown(e, colIdx, colLock.locked)}
+										onclick={(e) => handleColumnHeaderClick(e, colIdx, colLock.locked)}
+										aria-pressed={colState === 'all'}
 										aria-label={colLock.locked
 											? `${period.label} column locked`
-											: `Select full ${period.label} column for pasting`}
+											: `Select ${period.label} column (drag or Shift+Click for range, Ctrl+Click to toggle)`}
 										title={colLock.locked
 											? colLock.reason
-											: `Select full ${period.label} column, then press Ctrl+V to paste`}
-										class="flex h-full w-full items-center justify-center gap-1 px-2 py-2.5 uppercase transition-colors enabled:hover:bg-crimson-tint/60 enabled:hover:text-crimson disabled:cursor-not-allowed disabled:text-ink-muted {colSelected
+											: `Select ${period.label} column — drag or Shift+Click for range, Ctrl+Click to toggle`}
+										class="flex h-full w-full select-none items-center justify-center gap-1 px-2 py-2.5 uppercase transition-colors enabled:hover:bg-crimson-tint/60 enabled:hover:text-crimson disabled:cursor-not-allowed disabled:text-ink-muted {colState ===
+										'all'
 											? 'border-b-2 border-b-crimson bg-crimson-tint font-bold text-crimson'
-											: ''}"
+											: colState === 'partial'
+												? 'bg-crimson-tint/45 text-crimson'
+												: ''}"
 									>
 										<span>{period.label}</span>
 										{#if colLock.locked && !activeClass.locked}
@@ -1115,8 +1816,12 @@
 							{@const remarkDirty = isRemarkDirty(student)}
 							{@const rowHasDirty =
 								remarkDirty || GRADE_PERIODS.some((p) => isCellDirty(student, p.key))}
-							{@const rowSelected =
-								selectionTarget?.type === 'row' && selectionTarget.studentId === student.id}
+							{@const rowState = getRowSelectionState(
+								selection,
+								rowIdx,
+								GRADE_PERIODS.length,
+								isCellLockedAt
+							)}
 							<tr
 								class={rowHasDirty
 									? 'bg-dirty-bg/20'
@@ -1124,23 +1829,28 @@
 										? 'bg-subtle/40'
 										: 'hover:bg-subtle/40'}
 							>
-								<td class="px-2 py-2 text-center">
+								<td
+									class="px-2 py-2 text-center"
+									onmouseenter={() => handleRowHeaderMouseenter(rowIdx)}
+								>
 									<button
 										type="button"
 										disabled={rowLock.locked}
-										onclick={() =>
-											selectTarget({ type: 'row', rowIdx, studentId: student.id })
-										}
-										aria-pressed={rowSelected}
+										onmousedown={(e) => handleRowHeaderMousedown(e, rowIdx, rowLock.locked)}
+										onclick={(e) => handleRowHeaderClick(e, rowIdx, rowLock.locked)}
+										aria-pressed={rowState === 'all'}
 										aria-label={rowLock.locked
 											? `Row ${rowIdx + 1} (${student.name}) locked`
-											: `Select row ${rowIdx + 1} (${student.name}) grades for pasting`}
+											: `Select row ${rowIdx + 1} (${student.name}) grades (drag or Shift+Click for range, Ctrl+Click to toggle)`}
 										title={rowLock.locked
 											? rowLock.reason
-											: `Select Row ${rowIdx + 1} grades, then press Ctrl+V to paste`}
-										class="btn-press inline-flex h-7 min-w-7 items-center justify-center rounded px-1.5 font-mono text-xs tabular-nums transition-colors enabled:hover:bg-crimson-tint enabled:hover:text-crimson disabled:cursor-not-allowed disabled:opacity-65 {rowSelected
+											: `Select Row ${rowIdx + 1} grades — drag or Shift+Click for range, Ctrl+Click to toggle`}
+										class="btn-press inline-flex h-7 min-w-7 select-none items-center justify-center rounded px-1.5 font-mono text-xs tabular-nums transition-colors enabled:hover:bg-crimson-tint enabled:hover:text-crimson disabled:cursor-not-allowed disabled:opacity-65 {rowState ===
+										'all'
 											? 'border border-crimson-border bg-crimson-tint font-semibold text-crimson'
-											: 'text-ink-muted'}"
+											: rowState === 'partial'
+												? 'bg-crimson-tint/55 font-medium text-crimson'
+												: 'text-ink-muted'}"
 									>
 										{rowIdx + 1}
 									</button>
@@ -1191,9 +1901,17 @@
 									{@const cellLock = isPeriodLockedForStudent(activeClass, student, period.key)}
 									{@const invalid = !cellLock.locked && isCellInvalid(student, period.key)}
 									{@const dirty = !cellLock.locked && !invalid && isCellDirty(student, period.key)}
-									{@const targeted = !cellLock.locked && isCellTargeted(student.id, colIdx)}
+									{@const selected = !cellLock.locked && isCellSelected(selection, rowIdx, colIdx)}
+									{@const isSelectionFocus =
+										selected &&
+										selection.focus?.rowIdx === rowIdx &&
+										selection.focus?.colIdx === colIdx}
 									{@const flashed = recentlyPastedKeys.has(`${student.id}::${period.key}`)}
-									<td class="px-1.5 py-2 text-center {targeted ? 'bg-crimson-tint/45' : ''}">
+									<td
+										class="px-1.5 py-2 text-center {selected ? 'bg-crimson-tint/70' : ''}"
+										onmousedown={(e) => handleCellMousedown(e, rowIdx, colIdx)}
+										onmouseenter={() => handleCellMouseenter(rowIdx, colIdx)}
+									>
 										<input
 											type="text"
 											inputmode="text"
@@ -1208,7 +1926,7 @@
 											aria-label={`${student.name} ${period.label} grade`}
 											aria-invalid={invalid ? 'true' : undefined}
 											placeholder="—"
-											onfocus={handleCellFocus}
+											onfocus={() => handleCellFocus(rowIdx, colIdx)}
 											oninput={(e) => handleInput(e, student.id, period.key)}
 											onpaste={(e) => handleCellPaste(e, rowIdx, colIdx)}
 											onkeydown={(e) =>
@@ -1222,9 +1940,11 @@
 													? 'border-error-fg bg-error-bg font-semibold text-error-fg'
 													: dirty
 														? 'border-dirty-fg bg-dirty-bg font-semibold text-dirty-fg'
-														: 'border-border-strong bg-surface text-ink hover:border-ink-muted'} {targeted &&
+														: 'border-border-strong bg-surface text-ink hover:border-ink-muted'} {selected &&
 											!invalid
-												? 'ring-1 ring-crimson/35'
+												? isSelectionFocus
+													? 'border-crimson ring-2 ring-crimson/45'
+													: 'border-crimson/70 ring-1 ring-crimson/35'
 												: ''}"
 										/>
 									</td>
@@ -1257,7 +1977,7 @@
 										data-remark-row-idx={rowIdx}
 										aria-label={`${student.name} remarks`}
 										placeholder={rowLock.locked ? '—' : 'Add remark...'}
-										onfocus={handleCellFocus}
+										onfocus={() => handleCellFocus()}
 										oninput={(e) => handleRemarkInput(e, student.id)}
 										onkeydown={(e) => handleRemarkKeydown(e, rowIdx, student.id)}
 										class="h-9 w-full min-w-[148px] rounded-md border px-2.5 text-xs placeholder:text-ink-muted/70 focus:border-crimson focus:outline-none focus:ring-2 focus:ring-crimson/20 {rowLock.locked
@@ -1448,10 +2168,12 @@
 	>
 		<span class="hidden md:inline">
 			Grades: numeric or <kbd class="rounded border border-hairline bg-surface px-1 font-mono">FA</kbd> ·
-			<kbd class="rounded border border-hairline bg-surface px-1 font-mono">Enter</kbd> /
-			<kbd class="rounded border border-hairline bg-surface px-1 font-mono">↑↓</kbd> move rows ·
-			<kbd class="rounded border border-hairline bg-surface px-1 font-mono">Esc</kbd> revert cell ·
-			<kbd class="rounded border border-hairline bg-surface px-1 font-mono">Ctrl+V</kbd> paste from Excel
+			Drag / <kbd class="rounded border border-hairline bg-surface px-1 font-mono">Shift</kbd> /
+			<kbd class="rounded border border-hairline bg-surface px-1 font-mono">Ctrl</kbd>+Click select ·
+			<kbd class="rounded border border-hairline bg-surface px-1 font-mono">Del</kbd> clear ·
+			<kbd class="rounded border border-hairline bg-surface px-1 font-mono">Esc</kbd> revert/deselect ·
+			<kbd class="rounded border border-hairline bg-surface px-1 font-mono">Ctrl+V</kbd> paste ·
+			<kbd class="rounded border border-hairline bg-surface px-1 font-mono">Ctrl+Z</kbd> undo
 		</span>
 		<span class="md:hidden">
 			Enter numeric grades or <kbd class="rounded border border-hairline bg-surface px-1 font-mono">FA</kbd>

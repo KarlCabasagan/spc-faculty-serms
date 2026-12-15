@@ -27,12 +27,6 @@ export interface GradePastePlan {
 	overflowColCount: number;
 }
 
-export type PasteSelectionTarget =
-	| { type: 'column'; colIdx: number }
-	| { type: 'row'; rowIdx: number; studentId: string }
-	| { type: 'grid' }
-	| null;
-
 export type NormalizedGradeCell =
 	| { kind: 'empty' }
 	| { kind: 'valid'; value: string }
