@@ -1118,13 +1118,15 @@
 			!event.altKey &&
 			/^[0-9.fF]$/.test(event.key)
 		) {
-			event.preventDefault();
-			bulkValue = sanitizeGradeInput(event.key);
+			bulkValue = '';
 			bulkError = null;
-			queueMicrotask(() => {
-				bulkInputEl?.focus();
-				bulkInputEl?.setSelectionRange(bulkValue.length, bulkValue.length);
-			});
+			if (bulkInputEl) {
+				bulkInputEl.value = '';
+				bulkInputEl.focus();
+			} else {
+				event.preventDefault();
+				bulkValue = sanitizeGradeInput(event.key);
+			}
 		}
 	}
 
@@ -1145,39 +1147,28 @@
 				event.key === 'ArrowLeft' ||
 				event.key === 'ArrowRight')
 		) {
-			const input = event.currentTarget;
-			const isHoriz = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
-			const isAllSelected =
-				input.selectionStart === 0 && input.selectionEnd === input.value.length;
-			const atEdge =
-				(event.key === 'ArrowLeft' && input.selectionStart === 0 && input.selectionEnd === 0) ||
-				(event.key === 'ArrowRight' &&
-					input.selectionStart === input.value.length &&
-					input.selectionEnd === input.value.length);
-
-			if (!isHoriz || input.value === '' || isAllSelected || atEdge) {
-				event.preventDefault();
-				const dRow = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
-				const dCol = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
-				const res = extendSelectionByDelta(
-					selection,
-					{ rowIdx, colIdx },
-					dRow,
-					dCol,
-					filteredStudents.length,
-					GRADE_PERIODS.length,
-					isCellLockedAt
-				);
-				if (res.collapsedToSingle) {
-					clearSelection();
-				} else {
-					selection = res.state;
-					bulkError = null;
-					gridRegionEl?.focus({ preventScroll: true });
-					scrollCellIntoView(res.focus.rowIdx, res.focus.colIdx);
-				}
-				return;
+			event.preventDefault();
+			event.stopPropagation();
+			const dRow = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+			const dCol = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+			const res = extendSelectionByDelta(
+				selection,
+				{ rowIdx, colIdx },
+				dRow,
+				dCol,
+				filteredStudents.length,
+				GRADE_PERIODS.length,
+				isCellLockedAt
+			);
+			if (res.collapsedToSingle) {
+				clearSelection();
+			} else {
+				selection = res.state;
+				bulkError = null;
+				gridRegionEl?.focus({ preventScroll: true });
+				scrollCellIntoView(res.focus.rowIdx, res.focus.colIdx);
 			}
+			return;
 		}
 
 		if (event.key === 'Enter' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -1190,6 +1181,7 @@
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			if (hasSelection(selection)) {
+				event.stopPropagation();
 				clearSelection();
 				return;
 			}
@@ -1586,7 +1578,7 @@
 		</div>
 	{/if}
 
-	{#if hasActiveSelection && selectionSummary}
+	{#if hasActiveSelection && selectionSummary && !isDraggingSelection}
 		<div
 			role="region"
 			aria-label="Bulk selection actions"
