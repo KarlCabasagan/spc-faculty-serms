@@ -76,7 +76,13 @@
 	let signingOut = $state(false);
 	let logoutFormEl = $state<HTMLFormElement | null>(null);
 
-	let pasteUndoStack = $state<GradeCellPatch[][]>([]);
+	type BatchActionKind = 'paste' | 'bulk-edit' | 'bulk-clear';
+	interface BatchUndoEntry {
+		patches: GradeCellPatch[];
+		action: BatchActionKind;
+	}
+
+	let pasteUndoStack = $state<BatchUndoEntry[]>([]);
 	let canShortcutUndo = $state(false);
 	let ledgerResetToken = $state(0);
 
@@ -155,27 +161,36 @@
 		});
 	}
 
-	function handleBatchCellChange(patches: GradeCellPatch[], previousValues?: GradeCellPatch[]) {
+	function handleBatchCellChange(
+		patches: GradeCellPatch[],
+		previousValues?: GradeCellPatch[],
+		action: BatchActionKind = 'paste'
+	) {
 		savedNotice = null;
 		applyPatchesToDraft(patches);
 		if (previousValues && previousValues.length > 0) {
-			pasteUndoStack = [...pasteUndoStack.slice(-9), previousValues];
+			pasteUndoStack = [...pasteUndoStack.slice(-9), { patches: previousValues, action }];
 			canShortcutUndo = true;
 		} else {
 			canShortcutUndo = false;
 		}
 	}
 
-	function handleUndoPaste(): { restoredCount: number; restoredKeys: string[] } | null {
+	function handleUndoPaste(): {
+		restoredCount: number;
+		restoredKeys: string[];
+		action: BatchActionKind;
+	} | null {
 		const top = pasteUndoStack[pasteUndoStack.length - 1];
 		if (!top) return null;
 		pasteUndoStack = pasteUndoStack.slice(0, -1);
 		savedNotice = null;
-		applyPatchesToDraft(top);
+		applyPatchesToDraft(top.patches);
 		canShortcutUndo = pasteUndoStack.length > 0;
 		return {
-			restoredCount: top.length,
-			restoredKeys: top.map((patch) => `${patch.studentId}::${patch.period}`)
+			restoredCount: top.patches.length,
+			restoredKeys: top.patches.map((patch) => `${patch.studentId}::${patch.period}`),
+			action: top.action
 		};
 	}
 
