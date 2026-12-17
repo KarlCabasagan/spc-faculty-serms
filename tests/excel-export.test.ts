@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-	buildClassGradesXlsx,
 	buildExcelFilename,
+	buildGradeSheetXlsx,
 	SCHOOL_ADDRESS,
 	SCHOOL_NAME
 } from '../src/lib/excel-export';
-import type { AssignedClass, FacultyUser, RosterStudent, TermInfo } from '../src/lib/types';
+import type { GradeSheetPayload } from '../src/lib/types';
 
 function crc32(bytes: Uint8Array): number {
 	let crc = 0xffffffff;
@@ -18,12 +18,11 @@ function crc32(bytes: Uint8Array): number {
 	return (crc ^ 0xffffffff) >>> 0;
 }
 
-function parseZipEntries(zip: Uint8Array): Map<string, string> {
+function parseZipEntries(zip: Uint8Array): Map<string, Uint8Array> {
 	const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
 	const decoder = new TextDecoder('utf-8');
-	const entries = new Map<string, string>();
+	const entries = new Map<string, Uint8Array>();
 
-	// Verify End of Central Directory signature near the end
 	const eocdOffset = zip.byteLength - 22;
 	expect(view.getUint32(eocdOffset, true)).toBe(0x06054b50);
 	const totalEntries = view.getUint16(eocdOffset + 10, true);
@@ -50,7 +49,7 @@ function parseZipEntries(zip: Uint8Array): Map<string, string> {
 		const dataBytes = zip.subarray(dataStart, dataStart + compressedSize);
 		expect(crc32(dataBytes)).toBe(expectedCrc);
 
-		entries.set(name, decoder.decode(dataBytes));
+		entries.set(name, dataBytes);
 		offset = dataStart + compressedSize;
 		count += 1;
 	}
@@ -59,122 +58,181 @@ function parseZipEntries(zip: Uint8Array): Map<string, string> {
 	return entries;
 }
 
-describe('excel-export', () => {
-	const activeClass: AssignedClass = {
-		code: 'CS 201',
-		displayCode: 'CS 201',
-		title: 'Data Structures & Algorithms',
-		section: 'A',
-		units: 3,
-		schedule: 'MWF · 09:00 AM - 10:00 AM',
-		room: 'ICS-201',
-		capacity: 40,
-		enrolled: 2,
-		gradedComplete: 2
-	};
-
-	const term: TermInfo = {
-		sy: '2025-2026',
-		sem: '2',
-		semester: 'Second Semester',
-		label: 'Second Semester · AY 2025-2026'
-	};
-
-	const faculty: FacultyUser = {
-		id: 'EMP-1042',
-		name: 'Peñaflor, Justino Ñ.',
-		department: 'College of Computer Studies',
-		username: 'jpenaflor'
-	};
-
-	const students: RosterStudent[] = [
-		{
-			id: '2024-0102',
-			name: 'Peñaflor, Ana Maria Ñ.',
-			program: 'BSCS & IT',
-			year: '2nd Year',
-			prelim: '1.50',
-			midterm: '1.75',
-			prefinal: '1.50',
-			final: '1.25',
-			grade: '1.50',
-			remark: 'Passed <Honors>'
+function makePayload(overrides: Partial<GradeSheetPayload> = {}): GradeSheetPayload {
+	return {
+		mode: 'cumulative',
+		scope: 'all',
+		isDraft: true,
+		printedAt: new Date(2026, 11, 17, 17, 42, 45).toISOString(),
+		schoolName: SCHOOL_NAME,
+		schoolAddress: SCHOOL_ADDRESS,
+		activeClass: {
+			code: 'FAM101',
+			displayCode: 'FAM101',
+			title: 'Fundamentals of Analytics & Modeling',
+			section: '80105',
+			units: 3,
+			hoursPerWeek: 3,
+			schedule: 'MWF · 09:00 AM - 10:00 AM',
+			room: 'CCS-201',
+			capacity: 40,
+			enrolled: 2,
+			gradedComplete: 2,
+			deanName: 'Mellanie S. Gambe, MSIT'
 		},
-		{
-			id: '2024-0118',
-			name: 'Castañeda, Clarisse',
-			program: 'BSCS',
-			year: '2nd Year',
-			prelim: '2.00',
-			midterm: 'FA',
-			prefinal: undefined,
-			final: undefined,
-			grade: 'FA',
-			remark: '=CMD|"/C calc"!A0'
-		}
-	];
+		term: {
+			sy: '2026-2027',
+			sem: '1',
+			semester: 'First Semester',
+			label: 'First Semester · AY 2026-2027'
+		},
+		faculty: {
+			id: 'EMP-1042',
+			name: 'Peñaflor, Justino Ñ.',
+			department: 'College of Computer Studies',
+			username: 'jpenaflor'
+		},
+		rows: [
+			{
+				id: '2023-00010',
+				name: 'Peñaflor, Ana Maria Ñ.',
+				graduating: false,
+				prelim: '1.7',
+				midterm: '2',
+				prefinal: '2.0',
+				final: '1.30',
+				finalGrade: '1.5',
+				remark: 'Passed <Honors>'
+			},
+			{
+				id: '2023-01127',
+				name: 'Yañez, Harlyn Mae T.',
+				graduating: true,
+				prelim: '1.10',
+				midterm: 'FA',
+				prefinal: 'FA',
+				final: 'FA',
+				finalGrade: 'FA',
+				remark: '=CMD|"/C calc"!A0'
+			}
+		],
+		...overrides
+	};
+}
 
-	it('exports school constants and builds a filesystem-safe .xlsx filename', () => {
+describe('excel-export', () => {
+	it('exports exact template school constants and safe .xlsx filenames', () => {
 		expect(SCHOOL_NAME).toBe("St. Peter's College");
-		expect(SCHOOL_ADDRESS).toBe('Sabayle St., Iligan City, 9200 Lanao del Norte');
-		expect(buildExcelFilename(activeClass, term)).toBe('CS-201_A_AY2025-2026_Sem2_Grades.xlsx');
+		expect(SCHOOL_ADDRESS).toBe('Sabayle St, Iligan City, 9200 Lanao del Norte');
+		expect(buildExcelFilename({ code: 'CS 201', section: 'A' }, { sy: '2025-2026', sem: '2' })).toBe(
+			'CS-201_A_AY2025-2026_Sem2_Grades.xlsx'
+		);
 		expect(
-			buildExcelFilename({ code: 'IT/301:Lab', section: 'B 1' }, { sy: '2025-2026', sem: 'S' })
-		).toBe('IT-301-Lab_B-1_AY2025-2026_SemS_Grades.xlsx');
+			buildExcelFilename(
+				{ code: 'IT/301:Lab', section: 'B 1' },
+				{ sy: '2025-2026', sem: 'S' },
+				'raw',
+				'graduating'
+			)
+		).toBe('IT-301-Lab_B-1_AY2025-2026_SemS_Raw_Graduating_Grades.xlsx');
 	});
 
-	it('generates a valid PKZIP OOXML .xlsx archive with all 6 XML parts and verified CRCs', () => {
-		const bytes = buildClassGradesXlsx({ activeClass, term, faculty, students });
+	it('generates a valid PKZIP OOXML .xlsx archive with embedded SPC seal JPEG drawing and verified CRCs', () => {
+		const bytes = buildGradeSheetXlsx(makePayload());
 		expect(bytes).toBeInstanceOf(Uint8Array);
-		expect(bytes[0]).toBe(0x50); // P
-		expect(bytes[1]).toBe(0x4b); // K
-		expect(bytes[2]).toBe(0x03);
-		expect(bytes[3]).toBe(0x04);
+		expect(bytes[0]).toBe(0x50);
+		expect(bytes[1]).toBe(0x4b);
 
 		const entries = parseZipEntries(bytes);
 		expect(Array.from(entries.keys()).sort()).toEqual([
 			'[Content_Types].xml',
 			'_rels/.rels',
 			'xl/_rels/workbook.xml.rels',
+			'xl/drawings/_rels/drawing1.xml.rels',
+			'xl/drawings/drawing1.xml',
+			'xl/media/image1.jpeg',
 			'xl/styles.xml',
 			'xl/workbook.xml',
+			'xl/worksheets/_rels/sheet1.xml.rels',
 			'xl/worksheets/sheet1.xml'
 		]);
 
-		expect(entries.get('[Content_Types].xml')).toContain('worksheet+xml');
-		expect(entries.get('xl/workbook.xml')).toContain('r:id="rId1"');
-		expect(entries.get('xl/styles.xml')).toContain('gray125');
+		const sealBytes = entries.get('xl/media/image1.jpeg')!;
+		expect(sealBytes[0]).toBe(0xff);
+		expect(sealBytes[1]).toBe(0xd8);
+
+		const decoder = new TextDecoder('utf-8');
+		expect(decoder.decode(entries.get('[Content_Types].xml'))).toContain('drawing+xml');
+		expect(decoder.decode(entries.get('xl/drawings/drawing1.xml'))).toContain('r:embed="rId1"');
+		expect(decoder.decode(entries.get('xl/styles.xml'))).toContain('name val="Arial"');
 	});
 
-	it('preserves UTF-8 Ñ/ñ, escapes XML chars, includes FA/Remarks, and uses formula-safe inlineStr', () => {
-		const bytes = buildClassGradesXlsx({ activeClass, term, faculty, students });
+	it('reproduces template-grades.pdf content, UTF-8 Ñ, Legal page setup, and formula-safe inlineStr', () => {
+		const bytes = buildGradeSheetXlsx(makePayload());
 		const entries = parseZipEntries(bytes);
-		const sheetXml = entries.get('xl/worksheets/sheet1.xml') ?? '';
+		const sheetXml = new TextDecoder('utf-8').decode(entries.get('xl/worksheets/sheet1.xml'));
 
-		// Header rows 1-4 + table header row 6
+		// Header & Registrar band
 		expect(sheetXml).toContain("St. Peter&apos;s College");
-		expect(sheetXml).toContain('Sabayle St., Iligan City, 9200 Lanao del Norte');
-		expect(sheetXml).toContain('Data Structures &amp; Algorithms');
-		expect(sheetXml).toContain('Peñaflor, Justino Ñ.');
-		expect(sheetXml).toContain('Semi-final');
+		expect(sheetXml).toContain('Sabayle St, Iligan City, 9200 Lanao del Norte');
+		expect(sheetXml).toContain('Report of Grades');
+		expect(sheetXml).toContain('Semester :');
+		expect(sheetXml).toContain('1st Sem');
+		expect(sheetXml).toContain('School Year:');
+		expect(sheetXml).toContain('2026-2027');
+		expect(sheetXml).toContain('DRAFT COPY');
+		expect(sheetXml).toContain('OFFICE OF THE REGISTRAR');
+
+		// Course metadata & table headers
+		expect(sheetXml).toContain('COURSE NO.:');
+		expect(sheetXml).toContain('FAM101');
+		expect(sheetXml).toContain('DESCRIPTIVE TITLE:');
+		expect(sheetXml).toContain('Fundamentals of Analytics &amp; Modeling');
+		expect(sheetXml).toContain('SECTION:');
+		expect(sheetXml).toContain('80105');
+		expect(sheetXml).toContain('CREDIT UNITS:');
+		expect(sheetXml).toContain('HOURS/WEEK:');
+		expect(sheetXml).toContain('Name of Student');
+		expect(sheetXml).toContain('CUMULATIVE GRADE');
+		expect(sheetXml).toContain('Prelim');
+		expect(sheetXml).toContain('MTerm');
+		expect(sheetXml).toContain('PreFin');
+		expect(sheetXml).toContain('Final\nGrade');
 		expect(sheetXml).toContain('Remarks');
 
-		// Row numbers as numeric cells
-		expect(sheetXml).toContain('<c r="A7" t="n"');
-		expect(sheetXml).toContain('<v>1</v>');
-		expect(sheetXml).toContain('<c r="A8" t="n"');
-		expect(sheetXml).toContain('<v>2</v>');
-
-		// UTF-8 Ñ/ñ and XML special characters escaped cleanly
-		expect(sheetXml).toContain('Peñaflor, Ana Maria Ñ.');
-		expect(sheetXml).toContain('BSCS &amp; IT');
-		expect(sheetXml).toContain('Passed &lt;Honors&gt;');
-		expect(sheetXml).toContain('Castañeda, Clarisse');
-
-		// FA grade and formula-starting remark stored strictly as inlineStr (never <f>)
+		// Rows: UTF-8 Ñ, cumulative decimals, formula-safe remarks
+		expect(sheetXml).toContain('2023-00010 PEÑAFLOR, ANA MARIA Ñ.');
+		expect(sheetXml).toContain('2023-01127 YAÑEZ, HARLYN MAE T.');
+		expect(sheetXml).toContain('>1.70<');
+		expect(sheetXml).toContain('>2.0<');
+		expect(sheetXml).toContain('>1.50<');
 		expect(sheetXml).toContain('>FA<');
-		expect(sheetXml).toContain('t="inlineStr"');
+		expect(sheetXml).toContain('Passed &lt;Honors&gt;');
 		expect(sheetXml).toContain('=CMD|&quot;/C calc&quot;!A0');
 		expect(sheetXml).not.toContain('<f>');
+
+		// Footer & Signatories + Legal paperSize="5"
+		expect(sheetXml).toContain('***** NOTHING FOLLOWS *****');
+		expect(sheetXml).toContain('ABOVE GRADES CERTIFIED BY:');
+		expect(sheetXml).toContain('PEÑAFLOR, JUSTINO Ñ.');
+		expect(sheetXml).toContain('MELLANIE S. GAMBE, MSIT');
+		expect(sheetXml).toContain('INSTRUCTOR');
+		expect(sheetXml).toContain('DEAN');
+		expect(sheetXml).toContain('Date/Time Printed  12/17/2026 05:42:45 pm');
+		expect(sheetXml).toContain('Page No. : 1');
+		expect(sheetXml).toContain('Received by:');
+		expect(sheetXml).toContain("Registrar&apos;s Staff");
+		expect(sheetXml).toContain('paperSize="5"');
+		expect(sheetXml).toContain('<drawing r:id="rId1"/>');
+	});
+
+	it('omits DRAFT COPY when official and switches headers cleanly in Raw Score mode', () => {
+		const bytes = buildGradeSheetXlsx(makePayload({ mode: 'raw', isDraft: false }));
+		const entries = parseZipEntries(bytes);
+		const sheetXml = new TextDecoder('utf-8').decode(entries.get('xl/worksheets/sheet1.xml'));
+
+		expect(sheetXml).not.toContain('DRAFT COPY');
+		expect(sheetXml).toContain('INSTRUCTOR RAW GRADE');
+		expect(sheetXml).toContain('>1.30<');
 	});
 });
