@@ -7,7 +7,8 @@
 	import SubjectRail from '#lib/components/SubjectRail.svelte';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import UnsavedSwitchModal from '#lib/components/UnsavedSwitchModal.svelte';
-	import { buildClassGradesXlsx, buildExcelFilename } from '#lib/excel-export';
+	import { buildExcelFilename, buildGradeSheetXlsx } from '#lib/excel-export';
+	import { buildGradeSheetPdf, buildPdfFilename } from '#lib/pdf-export';
 	import { computeDirtyRows, GRADE_PERIODS, validateGradeValue } from '#lib/grades';
 	import type { GradeCellPatch } from '#lib/grade-paste';
 	import type {
@@ -59,12 +60,13 @@
 	let saveError = $state<string | null>(null);
 
 	let showGradeSheetModal = $state(false);
-	let gradeSheetMode = $state<GradeSheetMode>('raw');
+	let gradeSheetMode = $state<GradeSheetMode>('cumulative');
 	let gradeSheetScope = $state<GradeSheetScope>('all');
 	let gradeSheetPayload = $state<GradeSheetPayload | null>(null);
 	let loadingGradeSheet = $state(false);
 	let gradeSheetError = $state<string | null>(null);
 	let gradeSheetRequestSeq = 0;
+	let exportingFormat = $state<'pdf' | 'xlsx' | null>(null);
 
 	let lockModalScope = $state<LockScope | null>(null);
 	let lockingGrades = $state(false);
@@ -458,31 +460,92 @@
 		gradeSheetError = null;
 	}
 
-	function handleExportExcel() {
-		if (!activeClass) return;
+	function triggerBlobDownload(bytes: Uint8Array, mimeType: string, filename: string) {
+		const blob = new Blob([bytes.slice()], { type: mimeType });
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement('a');
+		link.href = url;
+		link.download = filename;
+		document.body.append(link);
+		link.click();
+		link.remove();
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
+	}
+
+	function downloadGradeSheetFile(payload: GradeSheetPayload, format: 'pdf' | 'xlsx') {
 		try {
-			const bytes = buildClassGradesXlsx({
-				activeClass,
-				term: data.term,
-				faculty: data.faculty,
-				students: draftStudents
-			});
-			const filename = buildExcelFilename(activeClass, data.term);
-			const blob = new Blob([bytes.slice()], {
-				type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-			});
-			const url = URL.createObjectURL(blob);
-			const link = document.createElement('a');
-			link.href = url;
-			link.download = filename;
-			document.body.append(link);
-			link.click();
-			link.remove();
-			setTimeout(() => URL.revokeObjectURL(url), 1000);
+			if (format === 'pdf') {
+				const bytes = buildGradeSheetPdf(payload);
+				const filename = buildPdfFilename(
+					payload.activeClass,
+					payload.term,
+					payload.mode,
+					payload.scope
+				);
+				triggerBlobDownload(bytes, 'application/pdf', filename);
+				savedNotice = `Exported ${filename}`;
+				return;
+			}
+
+			const bytes = buildGradeSheetXlsx(payload);
+			const filename = buildExcelFilename(
+				payload.activeClass,
+				payload.term,
+				payload.mode,
+				payload.scope
+			);
+			triggerBlobDownload(
+				bytes,
+				'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+				filename
+			);
 			savedNotice = `Exported ${filename}`;
 		} catch (error) {
 			loadError =
-				error instanceof Error ? error.message : 'Unable to generate the Excel grade sheet.';
+				error instanceof Error
+					? error.message
+					: `Unable to generate the ${format === 'pdf' ? 'PDF' : 'Excel'} grade sheet.`;
+		}
+	}
+
+	async function handleDirectExport(
+		format: 'pdf' | 'xlsx',
+		mode: GradeSheetMode = 'cumulative',
+		scope: GradeSheetScope = 'all'
+	) {
+		if (!activeClass || exportingFormat !== null) return;
+		exportingFormat = format;
+		loadError = null;
+
+		try {
+			const params = new URLSearchParams({
+				code: activeClass.code,
+				section: activeClass.section,
+				mode,
+				scope
+			});
+			const res = await fetch(`/api/gradesheet?${params.toString()}`);
+			const payload = (await res.json().catch(() => ({}))) as
+				| GradeSheetPayload
+				| { error?: string };
+
+			if (res.status === 401) {
+				window.location.assign('/login');
+				return;
+			}
+			if (!res.ok || !('rows' in payload && Array.isArray(payload.rows))) {
+				const errMsg = 'error' in payload ? payload.error : undefined;
+				throw new Error(errMsg || 'Unable to fetch saved grades for export.');
+			}
+
+			downloadGradeSheetFile(payload, format);
+		} catch (error) {
+			loadError =
+				error instanceof Error
+					? error.message
+					: `Unable to export the ${format === 'pdf' ? 'PDF' : 'Excel'} grade sheet.`;
+		} finally {
+			exportingFormat = null;
 		}
 	}
 
@@ -641,7 +704,9 @@
 				onRevertCell={handleRevertCell}
 				onRevertRemark={handleRevertRemark}
 				onPrintSheet={handleOpenGradeSheet}
-				onExportExcel={handleExportExcel}
+				onExportPdf={(mode, scope) => void handleDirectExport('pdf', mode, scope)}
+				onExportExcel={(mode, scope) => void handleDirectExport('xlsx', mode, scope)}
+				{exportingFormat}
 				onRequestLock={handleRequestLock}
 			/>
 		{:else}
@@ -750,6 +815,8 @@
 		hasUnsavedChanges={isDirty}
 		onChangeMode={(nextMode) => void fetchGradeSheet(nextMode, gradeSheetScope)}
 		onChangeScope={(nextScope) => void fetchGradeSheet(gradeSheetMode, nextScope)}
+		onDownloadPdf={(payload) => downloadGradeSheetFile(payload, 'pdf')}
+		onExportExcel={(payload) => downloadGradeSheetFile(payload, 'xlsx')}
 		onRetry={() => void fetchGradeSheet(gradeSheetMode, gradeSheetScope)}
 		onClose={handleCloseGradeSheet}
 	/>

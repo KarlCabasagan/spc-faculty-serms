@@ -8,9 +8,11 @@
 		Clock,
 		Download,
 		Eraser,
+		FileDown,
 		FileSpreadsheet,
 		FileText,
 		GraduationCap,
+		LoaderCircle,
 		Lock,
 		LockOpen,
 		MapPin,
@@ -113,7 +115,9 @@
 		onRevertCell,
 		onRevertRemark,
 		onPrintSheet,
+		onExportPdf,
 		onExportExcel,
+		exportingFormat = null,
 		onRequestLock
 	}: {
 		activeClass: AssignedClass;
@@ -125,6 +129,7 @@
 		canShortcutUndo?: boolean;
 		resetToken?: number;
 		dirtyCount?: number;
+		exportingFormat?: 'pdf' | 'xlsx' | null;
 		onSearchChange: (value: string) => void;
 		onCellChange: (studentId: string, period: GradePeriodKey, value: string) => void;
 		onRemarkChange?: (studentId: string, value: string) => void;
@@ -141,7 +146,8 @@
 		onRevertCell: (studentId: string, period: GradePeriodKey) => void;
 		onRevertRemark?: (studentId: string) => void;
 		onPrintSheet?: (mode: GradeSheetMode, scope: GradeSheetScope) => void;
-		onExportExcel?: () => void;
+		onExportPdf?: (mode?: GradeSheetMode, scope?: GradeSheetScope) => void;
+		onExportExcel?: (mode?: GradeSheetMode, scope?: GradeSheetScope) => void;
 		onRequestLock?: (scope: LockScope) => void;
 	} = $props();
 
@@ -1220,9 +1226,14 @@
 		onPrintSheet?.(mode, scope);
 	}
 
-	function triggerExportExcel() {
+	function triggerExportPdf(mode: GradeSheetMode = 'cumulative', scope: GradeSheetScope = 'all') {
 		openMenu = null;
-		onExportExcel?.();
+		onExportPdf?.(mode, scope);
+	}
+
+	function triggerExportExcel(mode: GradeSheetMode = 'cumulative', scope: GradeSheetScope = 'all') {
+		openMenu = null;
+		onExportExcel?.(mode, scope);
 	}
 
 	function triggerLock(scope: LockScope) {
@@ -1317,18 +1328,23 @@
 						aria-expanded={openMenu === 'print'}
 						aria-haspopup="menu"
 						aria-controls="print-export-menu"
-						disabled={loadingRoster}
+						disabled={loadingRoster || exportingFormat !== null}
 						class="btn-press inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-2 text-xs font-semibold text-ink hover:border-ink-muted hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-60"
 					>
-						<Printer class="h-3.5 w-3.5 text-ink-secondary" strokeWidth={2} />
-						<span>Print / Export</span>
-						<ChevronDown
-							class="h-3.5 w-3.5 text-ink-muted transition-transform duration-150 {openMenu ===
-							'print'
-								? 'rotate-180'
-								: ''}"
-							strokeWidth={2}
-						/>
+						{#if exportingFormat !== null}
+							<LoaderCircle class="h-3.5 w-3.5 animate-spin text-crimson" strokeWidth={2} />
+							<span>Exporting {exportingFormat.toUpperCase()}...</span>
+						{:else}
+							<Printer class="h-3.5 w-3.5 text-ink-secondary" strokeWidth={2} />
+							<span>Print / Export</span>
+							<ChevronDown
+								class="h-3.5 w-3.5 text-ink-muted transition-transform duration-150 {openMenu ===
+								'print'
+									? 'rotate-180'
+									: ''}"
+								strokeWidth={2}
+							/>
+						{/if}
 					</button>
 
 					{#if openMenu === 'print'}
@@ -1342,33 +1358,8 @@
 								<p
 									class="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold tracking-wider text-ink-muted uppercase"
 								>
-									Official Grade Sheet
+									Report of Grades
 								</p>
-								<button
-									type="button"
-									role="menuitem"
-									onclick={() => triggerPrint('raw', 'all')}
-									class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-subtle"
-								>
-									<FileText class="h-3.5 w-3.5 shrink-0 text-crimson" strokeWidth={2} />
-									<span class="flex-1">Raw Score — Print All</span>
-								</button>
-								<button
-									type="button"
-									role="menuitem"
-									onclick={() => triggerPrint('raw', 'graduating')}
-									class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-subtle"
-								>
-									<GraduationCap class="h-3.5 w-3.5 shrink-0 text-crimson" strokeWidth={2} />
-									<span class="flex-1">Raw Score — Print Graduating</span>
-									{#if graduatingCount > 0}
-										<span
-											class="rounded-full bg-subtle px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-secondary tabular-nums"
-										>
-											{graduatingCount}
-										</span>
-									{/if}
-								</button>
 								<button
 									type="button"
 									role="menuitem"
@@ -1394,18 +1385,52 @@
 										</span>
 									{/if}
 								</button>
+								<button
+									type="button"
+									role="menuitem"
+									onclick={() => triggerPrint('raw', 'all')}
+									class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-subtle"
+								>
+									<FileText class="h-3.5 w-3.5 shrink-0 text-crimson" strokeWidth={2} />
+									<span class="flex-1">Raw Score — Print All</span>
+								</button>
+								<button
+									type="button"
+									role="menuitem"
+									onclick={() => triggerPrint('raw', 'graduating')}
+									class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-subtle"
+								>
+									<GraduationCap class="h-3.5 w-3.5 shrink-0 text-crimson" strokeWidth={2} />
+									<span class="flex-1">Raw Score — Print Graduating</span>
+									{#if graduatingCount > 0}
+										<span
+											class="rounded-full bg-subtle px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-secondary tabular-nums"
+										>
+											{graduatingCount}
+										</span>
+									{/if}
+								</button>
 
 								<div class="my-1.5 border-t border-hairline"></div>
 
 								<p
 									class="px-2.5 pt-1 pb-1 text-[10px] font-semibold tracking-wider text-ink-muted uppercase"
 								>
-									Spreadsheet
+									Direct Export (Same Template)
 								</p>
 								<button
 									type="button"
 									role="menuitem"
-									onclick={triggerExportExcel}
+									onclick={() => triggerExportPdf('cumulative', 'all')}
+									class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-subtle"
+								>
+									<FileDown class="h-3.5 w-3.5 shrink-0 text-crimson" strokeWidth={2} />
+									<span class="flex-1">Download PDF (.pdf)</span>
+								</button>
+								<button
+									type="button"
+									role="menuitem"
+									onclick={() => triggerExportExcel('cumulative', 'all')}
 									class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-subtle"
 								>
 									<Download class="h-3.5 w-3.5 shrink-0 text-ink-secondary" strokeWidth={2} />
@@ -1417,7 +1442,7 @@
 								<div
 									class="border-t border-dirty-border/40 bg-dirty-bg/55 px-3 py-2 text-[11px] leading-snug text-dirty-fg"
 								>
-									Print uses saved grades — save unsaved edits first.
+									Print &amp; exports use saved grades — save unsaved edits first.
 								</div>
 							{/if}
 						</div>
