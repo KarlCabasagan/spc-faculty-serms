@@ -378,7 +378,7 @@ function buildPageStream(
 				right
 			];
 
-	let cursorY = tHeadBot;
+	let cursorY: number = tHeadBot;
 	if (pageRows.length === 0) {
 		const emptyHeight = 22;
 		const rowBottom = cursorY + emptyHeight;
