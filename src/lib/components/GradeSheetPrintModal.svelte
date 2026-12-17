@@ -461,7 +461,7 @@
 
 									<div class="spc-printed-meta">
 										<div>
-											<span>Date/Time Printed</span><span class="spc-printed-gap">{formattedPrintedAt}</span>
+											<span>Date/Time Printed </span><span class="spc-printed-gap">{formattedPrintedAt}</span>
 										</div>
 										<div>Page No. : {page.pageNumber}</div>
 									</div>
@@ -881,7 +881,7 @@
 	}
 
 	.spc-printed-gap {
-		margin-left: 5pt;
+		margin-left: 2.2pt;
 	}
 
 	.spc-received-label {
