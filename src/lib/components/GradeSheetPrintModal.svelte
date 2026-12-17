@@ -3,11 +3,28 @@
 		AlertCircle,
 		AlertTriangle,
 		CheckCircle2,
+		FileDown,
+		FileSpreadsheet,
 		LoaderCircle,
 		Printer,
 		RefreshCw,
 		X
 	} from '@lucide/svelte';
+	import {
+		buildTemplateDisplayRows,
+		CERTIFIED_BY_LABEL,
+		DRAFT_COPY_LABEL,
+		formatTemplateHoursPerWeek,
+		formatTemplatePrintedAt,
+		formatTemplateSemester,
+		NOTHING_FOLLOWS_LABEL,
+		OFFICE_TITLE,
+		paginateTemplateRows,
+		REPORT_TITLE,
+		ROWS_PER_PAGE,
+		SCHOOL_ADDRESS,
+		SCHOOL_NAME
+	} from '#lib/grade-sheet-template';
 	import type { GradeSheetMode, GradeSheetPayload, GradeSheetScope } from '#lib/types';
 
 	let {
@@ -20,6 +37,8 @@
 		hasUnsavedChanges = false,
 		onChangeMode,
 		onChangeScope,
+		onDownloadPdf,
+		onExportExcel,
 		onRetry,
 		onClose
 	}: {
@@ -32,9 +51,28 @@
 		hasUnsavedChanges?: boolean;
 		onChangeMode: (mode: GradeSheetMode) => void;
 		onChangeScope: (scope: GradeSheetScope) => void;
+		onDownloadPdf?: (payload: GradeSheetPayload) => void;
+		onExportExcel?: (payload: GradeSheetPayload) => void;
 		onRetry?: () => void;
 		onClose: () => void;
 	} = $props();
+
+	const displayRows = $derived(payload ? buildTemplateDisplayRows(payload) : []);
+	const pages = $derived(payload ? paginateTemplateRows(displayRows, ROWS_PER_PAGE) : []);
+	const formattedSemester = $derived(payload ? formatTemplateSemester(payload.term) : '');
+	const formattedPrintedAt = $derived(payload ? formatTemplatePrintedAt(payload.printedAt) : '');
+	const formattedHours = $derived(payload ? formatTemplateHoursPerWeek(payload.activeClass) : '');
+	const courseNo = $derived(
+		payload ? payload.activeClass.displayCode?.trim() || payload.activeClass.code : ''
+	);
+	const schoolName = $derived(payload ? (payload.schoolName || SCHOOL_NAME).trim() : SCHOOL_NAME);
+	const schoolAddress = $derived(
+		payload ? (payload.schoolAddress || SCHOOL_ADDRESS).trim() : SCHOOL_ADDRESS
+	);
+	const instructorName = $derived(payload ? (payload.faculty.name || '').trim().toUpperCase() : '');
+	const deanName = $derived(
+		payload ? (payload.activeClass.deanName || '').trim().toUpperCase() : ''
+	);
 
 	$effect(() => {
 		if (typeof document === 'undefined') return;
@@ -50,19 +88,6 @@
 			event.preventDefault();
 			onClose();
 		}
-	}
-
-	function formatPrintedAt(iso: string): string {
-		const parsed = new Date(iso);
-		if (Number.isNaN(parsed.getTime())) return iso;
-		return parsed.toLocaleString('en-PH', {
-			year: 'numeric',
-			month: 'short',
-			day: '2-digit',
-			hour: '2-digit',
-			minute: '2-digit',
-			hour12: true
-		});
 	}
 
 	function handlePrint() {
@@ -97,7 +122,7 @@
 						id="gradesheet-modal-title"
 						class="text-sm font-bold tracking-[-0.01em] text-ink sm:text-base"
 					>
-						Official Grade Sheet
+						Report of Grades
 					</h2>
 
 					{#if payload && !loading}
@@ -136,19 +161,6 @@
 					>
 						<button
 							type="button"
-							aria-pressed={mode === 'raw'}
-							disabled={loading}
-							onclick={() => {
-								if (mode !== 'raw') onChangeMode('raw');
-							}}
-							class="rounded-md px-2.5 py-1 font-semibold transition-colors {mode === 'raw'
-								? 'bg-surface text-ink shadow-xs'
-								: 'text-ink-secondary hover:text-ink'}"
-						>
-							Raw Score
-						</button>
-						<button
-							type="button"
 							aria-pressed={mode === 'cumulative'}
 							disabled={loading}
 							onclick={() => {
@@ -159,6 +171,19 @@
 								: 'text-ink-secondary hover:text-ink'}"
 						>
 							Cumulative
+						</button>
+						<button
+							type="button"
+							aria-pressed={mode === 'raw'}
+							disabled={loading}
+							onclick={() => {
+								if (mode !== 'raw') onChangeMode('raw');
+							}}
+							class="rounded-md px-2.5 py-1 font-semibold transition-colors {mode === 'raw'
+								? 'bg-surface text-ink shadow-xs'
+								: 'text-ink-secondary hover:text-ink'}"
+						>
+							Raw Score
 						</button>
 					</div>
 
@@ -195,6 +220,30 @@
 						</button>
 					</div>
 
+					{#if onDownloadPdf}
+						<button
+							type="button"
+							disabled={loading || !payload || Boolean(errorMessage)}
+							onclick={() => payload && onDownloadPdf(payload)}
+							class="btn-press inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:border-ink-muted hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-55 sm:text-sm"
+						>
+							<FileDown class="h-3.5 w-3.5 text-crimson" strokeWidth={2} />
+							<span>Download PDF</span>
+						</button>
+					{/if}
+
+					{#if onExportExcel}
+						<button
+							type="button"
+							disabled={loading || !payload || Boolean(errorMessage)}
+							onclick={() => payload && onExportExcel(payload)}
+							class="btn-press inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:border-ink-muted hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-55 sm:text-sm"
+						>
+							<FileSpreadsheet class="h-3.5 w-3.5 text-ink-secondary" strokeWidth={2} />
+							<span>Export Excel</span>
+						</button>
+					{/if}
+
 					<button
 						type="button"
 						disabled={loading || !payload || Boolean(errorMessage)}
@@ -202,7 +251,7 @@
 						class="btn-press inline-flex items-center gap-1.5 rounded-lg bg-crimson px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-crimson-hover disabled:cursor-not-allowed disabled:opacity-55 sm:text-sm"
 					>
 						<Printer class="h-3.5 w-3.5" strokeWidth={2} />
-						<span>Print / Save as PDF</span>
+						<span>Print</span>
 					</button>
 
 					<button
@@ -216,7 +265,7 @@
 				</div>
 			</div>
 
-			<!-- Scrollable Paper Preview Viewport -->
+			<!-- Scrollable Legal Paper Preview Viewport -->
 			<div
 				class="print-preview-viewport ledger-scroll flex-1 overflow-auto px-3 py-5 sm:px-6"
 				role="presentation"
@@ -263,413 +312,167 @@
 						</p>
 					</div>
 				{:else if payload}
-					<article
-						aria-label="Printable SPC Registrar Grade Sheet"
-						class="print-grade-sheet relative mx-auto w-[8.5in] min-h-[14in] bg-white px-[0.45in] py-[0.4in] text-black shadow-2xl ring-1 ring-ink/10 transition-opacity duration-150 {loading
+					<div
+						class="print-pages-stack mx-auto flex w-fit flex-col gap-6 transition-opacity duration-150 {loading
 							? 'opacity-65'
 							: 'opacity-100'}"
 					>
-						{#if payload.isDraft}
-							<div
-								aria-hidden="true"
-								data-draft-watermark="true"
-								class="print-draft-watermark pointer-events-none absolute inset-0 z-10 flex items-center justify-center overflow-hidden select-none"
+						{#each pages as page (page.pageNumber)}
+							<article
+								aria-label="Printable SPC Registrar Report of Grades — Page {page.pageNumber}"
+								class="print-grade-sheet spc-report-page bg-white text-black shadow-2xl ring-1 ring-ink/10"
 							>
-								<span
-									class="-rotate-35 border-[6px] border-crimson/20 px-9 py-3 text-center font-sans text-6xl font-black tracking-[0.18em] text-crimson/16 uppercase"
-								>
-									DRAFT COPY
-								</span>
-							</div>
-						{/if}
+								<!-- Top Header: Seal + School Identity + Report of Grades -->
+								<img
+									src="/spc-seal.jpg"
+									alt="St. Peter's College Seal"
+									class="spc-seal"
+								/>
 
-						<div class="relative z-20">
-							<!-- Official SPC Registrar Letterhead -->
-							<header class="grid grid-cols-[84px_1fr_84px] items-center gap-3 pb-3">
-								<div class="flex items-center justify-start">
-									<img
-										src="/spc-seal.jpg"
-										alt="St. Peter's College Seal"
-										class="h-[74px] w-[74px] object-contain"
-									/>
-								</div>
-
-								<div class="text-center">
-									<h1 class="spc-serif text-[20px] leading-tight font-bold text-black">
-										{payload.schoolName}
-									</h1>
-									<p class="mt-0.5 text-[11px] text-neutral-700">
-										{payload.schoolAddress}
-									</p>
-									<p
-										class="mt-1 text-[11px] font-bold tracking-[0.14em] text-black uppercase"
-									>
-										OFFICE OF THE REGISTRAR
-									</p>
-									<p class="spc-serif mt-1.5 text-[16px] font-bold text-black">
-										{payload.scope === 'graduating'
-											? 'Report of Grades for Graduating Students'
-											: 'Grade Sheet'}
-									</p>
-									<p class="mt-0.5 text-[11px] font-medium text-neutral-800">
-										<span>Semester: {payload.term.semester}</span>
-										<span class="mx-2">•</span>
-										<span>School Year: {payload.term.sy}</span>
-									</p>
-									<p
-										class="mt-0.5 text-[10px] font-semibold tracking-[0.1em] text-neutral-600 uppercase"
-									>
-										{payload.mode === 'cumulative'
-											? 'Cumulative Grade Sheet'
-											: 'Raw Score Sheet'}
-									</p>
-								</div>
-
-								<div aria-hidden="true"></div>
-							</header>
-
-							<!-- Course Metadata Grid -->
-							<div class="mb-3 border border-black text-[11px]">
-								<div class="grid grid-cols-12 border-b border-black">
-									<div class="col-span-4 border-r border-black px-2.5 py-1.5">
-										<span class="font-bold uppercase">COURSE NO.:</span>
-										<span class="ml-1.5 font-mono font-semibold tabular-nums">
-											{payload.activeClass.displayCode || payload.activeClass.code}
-										</span>
-									</div>
-									<div class="col-span-2 border-r border-black px-2.5 py-1.5">
-										<span class="font-bold uppercase">SECTION:</span>
-										<span class="ml-1 font-mono font-semibold tabular-nums">
-											{payload.activeClass.section}
-										</span>
-									</div>
-									<div class="col-span-3 border-r border-black px-2.5 py-1.5">
-										<span class="font-bold uppercase">CREDIT UNITS:</span>
-										<span class="ml-1 font-mono font-semibold tabular-nums">
-											{payload.activeClass.units}
-										</span>
-									</div>
-									<div class="col-span-3 px-2.5 py-1.5">
-										<span class="font-bold uppercase">HOURS/WEEK:</span>
-										<span class="ml-1 font-mono font-semibold tabular-nums">
-											{payload.activeClass.hoursPerWeek ?? payload.activeClass.units}
-										</span>
-									</div>
-								</div>
-								<div class="px-2.5 py-1.5">
-									<span class="font-bold uppercase">DESCRIPTIVE TITLE:</span>
-									<span class="ml-1.5 font-semibold">{payload.activeClass.title}</span>
-								</div>
-							</div>
-
-							<!-- Bordered Grade Sheet Table -->
-							<table class="w-full border-collapse border border-black text-[11px] text-black">
-								{#if payload.mode === 'raw'}
-									<thead>
-										<tr class="bg-neutral-100">
-											<th
-												scope="col"
-												rowspan="2"
-												class="w-9 border border-black px-1.5 py-1.5 text-center font-bold"
-											>
-												#
-											</th>
-											<th
-												scope="col"
-												rowspan="2"
-												class="border border-black px-2.5 py-1.5 text-left font-bold"
-											>
-												ID No. &amp; Name of Student
-											</th>
-											<th
-												scope="col"
-												colspan="4"
-												class="border border-black px-2 py-1 text-center font-bold"
-											>
-												Instructor Raw Grade
-											</th>
-											<th
-												scope="col"
-												rowspan="2"
-												class="w-[150px] border border-black px-2 py-1.5 text-left font-bold"
-											>
-												Remarks
-											</th>
-										</tr>
-										<tr class="bg-neutral-100 text-[10px]">
-											<th
-												scope="col"
-												class="w-15 border border-black px-1.5 py-1 text-center font-bold"
-											>
-												Prelim
-											</th>
-											<th
-												scope="col"
-												class="w-15 border border-black px-1.5 py-1 text-center font-bold"
-											>
-												MTerm
-											</th>
-											<th
-												scope="col"
-												class="w-15 border border-black px-1.5 py-1 text-center font-bold"
-											>
-												PreFin
-											</th>
-											<th
-												scope="col"
-												class="w-15 border border-black px-1.5 py-1 text-center font-bold"
-											>
-												Final
-											</th>
-										</tr>
-									</thead>
-									<tbody>
-										{#if payload.rows.length === 0}
-											<tr>
-												<td
-													colspan="7"
-													class="border border-black px-4 py-6 text-center text-neutral-600 italic"
-												>
-													{payload.scope === 'graduating'
-														? 'No graduating students enrolled in this section.'
-														: 'No enrolled students found in this section.'}
-												</td>
-											</tr>
-										{:else}
-											{#each payload.rows as row, idx (row.id)}
-												<tr>
-													<td
-														class="border border-black px-1.5 py-1 text-center font-mono tabular-nums"
-													>
-														{idx + 1}
-													</td>
-													<td class="border border-black px-2.5 py-1">
-														<span class="font-mono tabular-nums">{row.id}</span>
-														<span class="ml-2.5 uppercase">{row.name}</span>
-													</td>
-													<td
-														class="border border-black px-1.5 py-1 text-center font-mono tabular-nums"
-													>
-														{row.prelim}
-													</td>
-													<td
-														class="border border-black px-1.5 py-1 text-center font-mono tabular-nums"
-													>
-														{row.midterm}
-													</td>
-													<td
-														class="border border-black px-1.5 py-1 text-center font-mono tabular-nums"
-													>
-														{row.prefinal}
-													</td>
-													<td
-														class="border border-black px-1.5 py-1 text-center font-mono tabular-nums"
-													>
-														{row.final}
-													</td>
-													<td class="border border-black px-2 py-1 break-words">
-														{row.remark}
-													</td>
-												</tr>
-											{/each}
-										{/if}
-										<tr>
-											<td
-												colspan="7"
-												class="border border-black px-2 py-2 text-center font-mono text-[10px] font-semibold tracking-[0.18em] text-neutral-700"
-											>
-												***** NOTHING FOLLOWS *****
-											</td>
-										</tr>
-									</tbody>
-								{:else}
-									<thead>
-										<tr class="bg-neutral-100">
-											<th
-												scope="col"
-												rowspan="2"
-												class="w-9 border border-black px-1.5 py-1.5 text-center font-bold"
-											>
-												#
-											</th>
-											<th
-												scope="col"
-												rowspan="2"
-												class="border border-black px-2.5 py-1.5 text-left font-bold"
-											>
-												ID No. &amp; Name of Student
-											</th>
-											<th
-												scope="col"
-												colspan="3"
-												class="border border-black px-2 py-1 text-center font-bold uppercase"
-											>
-												CUMULATIVE GRADE
-											</th>
-											<th
-												scope="col"
-												rowspan="2"
-												class="w-[68px] border border-black px-1.5 py-1.5 text-center font-bold"
-											>
-												Final Grade
-											</th>
-											<th
-												scope="col"
-												rowspan="2"
-												class="w-[150px] border border-black px-2 py-1.5 text-left font-bold"
-											>
-												Remarks
-											</th>
-										</tr>
-										<tr class="bg-neutral-100 text-[10px]">
-											<th
-												scope="col"
-												class="w-15 border border-black px-1.5 py-1 text-center font-bold"
-											>
-												Prelim
-											</th>
-											<th
-												scope="col"
-												class="w-15 border border-black px-1.5 py-1 text-center font-bold"
-											>
-												MTerm
-											</th>
-											<th
-												scope="col"
-												class="w-15 border border-black px-1.5 py-1 text-center font-bold"
-											>
-												PreFin
-											</th>
-										</tr>
-									</thead>
-									<tbody>
-										{#if payload.rows.length === 0}
-											<tr>
-												<td
-													colspan="7"
-													class="border border-black px-4 py-6 text-center text-neutral-600 italic"
-												>
-													{payload.scope === 'graduating'
-														? 'No graduating students enrolled in this section.'
-														: 'No enrolled students found in this section.'}
-												</td>
-											</tr>
-										{:else}
-											{#each payload.rows as row, idx (row.id)}
-												<tr>
-													<td
-														class="border border-black px-1.5 py-1 text-center font-mono tabular-nums"
-													>
-														{idx + 1}
-													</td>
-													<td class="border border-black px-2.5 py-1">
-														<span class="font-mono tabular-nums">{row.id}</span>
-														<span class="ml-2.5 uppercase">{row.name}</span>
-													</td>
-													<td
-														class="border border-black px-1.5 py-1 text-center font-mono tabular-nums"
-													>
-														{row.prelim}
-													</td>
-													<td
-														class="border border-black px-1.5 py-1 text-center font-mono tabular-nums"
-													>
-														{row.midterm}
-													</td>
-													<td
-														class="border border-black px-1.5 py-1 text-center font-mono tabular-nums"
-													>
-														{row.prefinal}
-													</td>
-													<td
-														class="border border-black px-1.5 py-1 text-center font-mono font-bold tabular-nums"
-													>
-														{row.finalGrade}
-													</td>
-													<td class="border border-black px-2 py-1 break-words">
-														{row.remark}
-													</td>
-												</tr>
-											{/each}
-										{/if}
-										<tr>
-											<td
-												colspan="7"
-												class="border border-black px-2 py-2 text-center font-mono text-[10px] font-semibold tracking-[0.18em] text-neutral-700"
-											>
-												***** NOTHING FOLLOWS *****
-											</td>
-										</tr>
-									</tbody>
+								<div class="spc-school-name">{schoolName}</div>
+								<div class="spc-school-address">{schoolAddress}</div>
+								{#if payload.isDraft}
+									<div class="spc-draft-copy" data-draft-label="true">{DRAFT_COPY_LABEL}</div>
 								{/if}
-							</table>
 
-							<!-- Official Signatory Footer -->
-							<footer class="print-signatories mt-7 text-[11px] text-black">
-								<p class="font-bold tracking-wide uppercase">ABOVE GRADES CERTIFIED BY:</p>
+								<div class="spc-report-title">{REPORT_TITLE}</div>
+								<div class="spc-sem-label">Semester :</div>
+								<div class="spc-sem-value">{formattedSemester}</div>
+								<div class="spc-sy-label">School Year:</div>
+								<div class="spc-sy-value">{payload.term.sy}</div>
 
-								<div class="mt-9 grid grid-cols-2 gap-12">
-									<div>
-										<div
-											class="min-h-[1.25rem] border-b border-black pb-1 text-center text-xs font-bold uppercase"
-										>
-											{payload.faculty.name.toUpperCase()}
-										</div>
-										<p
-											class="mt-1 text-center text-[10px] font-semibold tracking-wider text-neutral-700 uppercase"
-										>
-											INSTRUCTOR
-										</p>
-									</div>
+								<!-- OFFICE OF THE REGISTRAR horizontal rule band -->
+								<div class="spc-registrar-band">{OFFICE_TITLE}</div>
 
-									<div>
-										<div
-											class="min-h-[1.25rem] border-b border-black pb-1 text-center text-xs font-bold uppercase"
-										>
-											{payload.activeClass.deanName
-												? payload.activeClass.deanName.toUpperCase()
-												: '\u00A0'}
-										</div>
-										<p
-											class="mt-1 text-center text-[10px] font-semibold tracking-wider text-neutral-700 uppercase"
-										>
-											DEAN
-										</p>
-									</div>
+								<!-- Unbordered Course Metadata (2 lines) -->
+								<div class="spc-meta-row1">
+									<span class="spc-meta-course-label">COURSE NO.:</span>
+									<span class="spc-meta-course-val">{courseNo}</span>
+									<span class="spc-meta-title-label">DESCRIPTIVE TITLE:</span>
+									<span class="spc-meta-title-val">{payload.activeClass.title}</span>
+								</div>
+								<div class="spc-meta-row2">
+									<span class="spc-meta-section-label">SECTION:</span>
+									<span class="spc-meta-section-val">{payload.activeClass.section}</span>
+									<span class="spc-meta-units-label">CREDIT UNITS:</span>
+									<span class="spc-meta-units-val">{payload.activeClass.units}</span>
+									<span class="spc-meta-hours-label">HOURS/WEEK:</span>
+									<span class="spc-meta-hours-val">{formattedHours}</span>
 								</div>
 
-								<div
-									class="mt-8 flex items-start justify-between gap-8 border-t border-neutral-300 pt-4"
-								>
-									<div>
-										<div class="flex items-end gap-2">
-											<span class="font-medium">Received by:</span>
-											<span class="inline-block w-52 border-b border-black">&nbsp;</span>
+								<!-- Bordered Report of Grades Table -->
+								<div class="spc-table-wrap">
+									<table class="spc-table">
+										{#if payload.mode === 'raw'}
+											<colgroup>
+												<col style="width: 233.16pt;" />
+												<col style="width: 37.8pt;" />
+												<col style="width: 37.8pt;" />
+												<col style="width: 37.8pt;" />
+												<col style="width: 37.8pt;" />
+												<col style="width: 156.36pt;" />
+											</colgroup>
+											<thead>
+												<tr class="spc-thead-top">
+													<th scope="col" rowspan="2" class="spc-th-name">Name of Student</th>
+													<th scope="col" colspan="4" class="spc-th-group">INSTRUCTOR RAW GRADE</th>
+													<th scope="col" rowspan="2" class="spc-th-remarks">Remarks</th>
+												</tr>
+												<tr class="spc-thead-sub">
+													<th scope="col" class="spc-th-sub spc-th-sub-first">Prelim</th>
+													<th scope="col" class="spc-th-sub">MTerm</th>
+													<th scope="col" class="spc-th-sub">PreFin</th>
+													<th scope="col" class="spc-th-sub spc-th-sub-last">Final</th>
+												</tr>
+											</thead>
+										{:else}
+											<colgroup>
+												<col style="width: 233.16pt;" />
+												<col style="width: 39.96pt;" />
+												<col style="width: 39.96pt;" />
+												<col style="width: 38.16pt;" />
+												<col style="width: 33.12pt;" />
+												<col style="width: 156.36pt;" />
+											</colgroup>
+											<thead>
+												<tr class="spc-thead-top">
+													<th scope="col" rowspan="2" class="spc-th-name">Name of Student</th>
+													<th scope="col" colspan="3" class="spc-th-group">CUMULATIVE GRADE</th>
+													<th scope="col" rowspan="2" class="spc-th-final">Final<br />Grade</th>
+													<th scope="col" rowspan="2" class="spc-th-remarks">Remarks</th>
+												</tr>
+												<tr class="spc-thead-sub">
+													<th scope="col" class="spc-th-sub spc-th-sub-first">Prelim</th>
+													<th scope="col" class="spc-th-sub">MTerm</th>
+													<th scope="col" class="spc-th-sub spc-th-sub-last">PreFin</th>
+												</tr>
+											</thead>
+										{/if}
+										<tbody>
+											{#if page.rows.length === 0}
+												<tr>
+													<td colspan="6" class="spc-td-empty">
+														{payload.scope === 'graduating'
+															? 'No graduating students enrolled in this section.'
+															: 'No enrolled students found in this section.'}
+													</td>
+												</tr>
+											{:else}
+												{#each page.rows as row, idx (row.studentId + '::' + row.rowNumber)}
+													<tr class={idx === 0 ? 'spc-row-first' : 'spc-row'}>
+														<td class="spc-td-student">
+															<span class="spc-student-cell">
+																<span class="spc-row-num">{row.rowNumber}</span>
+																<span class="spc-student-line">{row.studentLine}</span>
+															</span>
+														</td>
+														<td class={payload.mode === 'raw' ? 'spc-td-grade-center' : 'spc-td-prelim'}>
+															{row.col1}
+														</td>
+														<td class="spc-td-grade-center">{row.col2}</td>
+														<td class="spc-td-grade-center">{row.col3}</td>
+														<td class="spc-td-grade-center">{row.col4}</td>
+														<td class="spc-td-remark">{row.remark}</td>
+													</tr>
+												{/each}
+											{/if}
+										</tbody>
+									</table>
+
+									{#if page.isLastPage}
+										<p class="spc-nothing-follows">{NOTHING_FOLLOWS_LABEL}</p>
+									{/if}
+								</div>
+
+								<!-- Bottom-Pinned Official Signatory & Receipt Footer -->
+								<footer class="spc-footer">
+									<div class="spc-footer-rule"></div>
+									<div class="spc-certified-by">{CERTIFIED_BY_LABEL}</div>
+
+									<div class="spc-signatory spc-signatory-instructor">
+										<div class="spc-signatory-name">{instructorName || '\u00A0'}</div>
+										<div class="spc-signatory-role">INSTRUCTOR</div>
+									</div>
+
+									<div class="spc-signatory spc-signatory-dean">
+										<div class="spc-signatory-name">{deanName || '\u00A0'}</div>
+										<div class="spc-signatory-role">DEAN</div>
+									</div>
+
+									<div class="spc-printed-meta">
+										<div>
+											<span>Date/Time Printed</span><span class="spc-printed-gap">{formattedPrintedAt}</span>
 										</div>
-										<p class="mt-1 pl-[84px] text-[10px] text-neutral-600">
-											Registrar's Staff
-										</p>
+										<div>Page No. : {page.pageNumber}</div>
 									</div>
 
-									<div class="flex items-end gap-2">
-										<span class="font-medium">Date:</span>
-										<span class="inline-block w-36 border-b border-black">&nbsp;</span>
-									</div>
-								</div>
-
-								<div
-									class="mt-4 flex items-center justify-between text-[10px] text-neutral-600 tabular-nums"
-								>
-									<span>Date/Time Printed: {formatPrintedAt(payload.printedAt)}</span>
-									<span>
-										{payload.isDraft
-											? 'DRAFT COPY — UNLOCKED SECTION'
-											: 'OFFICIAL REGISTRAR COPY'}
-									</span>
-								</div>
-							</footer>
-						</div>
-					</article>
+									<div class="spc-received-label">Received by:</div>
+									<div class="spc-received-staff">Registrar's Staff</div>
+									<div class="spc-received-date">Date</div>
+								</footer>
+							</article>
+						{/each}
+					</div>
 				{/if}
 			</div>
 		</div>
@@ -677,7 +480,433 @@
 {/if}
 
 <style>
-	.spc-serif {
-		font-family: Georgia, 'Times New Roman', Times, serif;
+	/* Exact Legal portrait (8.5in x 14in = 612pt x 1008pt) mirroring template-grades.pdf 1:1 */
+	.spc-report-page {
+		position: relative;
+		width: 612pt;
+		height: 1008pt;
+		font-family: Arial, Helvetica, sans-serif;
+		color: #000000;
+		background: #ffffff;
+		box-sizing: border-box;
+		overflow: hidden;
+		-webkit-font-smoothing: antialiased;
+	}
+
+	.spc-seal {
+		position: absolute;
+		left: 36.6pt;
+		top: 42.24pt;
+		width: 51pt;
+		height: 50.28pt;
+		object-fit: contain;
+	}
+
+	.spc-school-name {
+		position: absolute;
+		left: 114.12pt;
+		top: 42.94pt;
+		font-size: 10pt;
+		font-weight: 700;
+		font-style: italic;
+		line-height: 1.12;
+	}
+
+	.spc-school-address {
+		position: absolute;
+		left: 114.12pt;
+		top: 57.7pt;
+		font-size: 10pt;
+		font-weight: 400;
+		line-height: 1.12;
+	}
+
+	.spc-draft-copy {
+		position: absolute;
+		left: 114.12pt;
+		top: 85.4pt;
+		font-size: 16pt;
+		font-weight: 700;
+		line-height: 1.08;
+		letter-spacing: 0;
+		color: #000000;
+	}
+
+	.spc-report-title {
+		position: absolute;
+		left: 438.48pt;
+		top: 43.01pt;
+		font-size: 12pt;
+		font-weight: 700;
+		font-style: italic;
+		line-height: 1.12;
+	}
+
+	.spc-sem-label {
+		position: absolute;
+		left: 438pt;
+		top: 60.58pt;
+		font-size: 10pt;
+		line-height: 1.12;
+	}
+
+	.spc-sem-value {
+		position: absolute;
+		left: 497.88pt;
+		top: 60.82pt;
+		font-size: 10pt;
+		line-height: 1.12;
+	}
+
+	.spc-sy-label {
+		position: absolute;
+		left: 437.88pt;
+		top: 74.02pt;
+		font-size: 10pt;
+		line-height: 1.12;
+	}
+
+	.spc-sy-value {
+		position: absolute;
+		left: 497.88pt;
+		top: 74.02pt;
+		font-size: 10pt;
+		line-height: 1.12;
+	}
+
+	.spc-registrar-band {
+		position: absolute;
+		left: 36pt;
+		top: 103.92pt;
+		width: 540.72pt;
+		height: 17.16pt;
+		border-top: 0.5pt solid #000000;
+		border-bottom: 0.5pt solid #000000;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 12pt;
+		font-weight: 700;
+		line-height: 1;
+		box-sizing: border-box;
+	}
+
+	.spc-meta-row1,
+	.spc-meta-row2 {
+		position: absolute;
+		left: 0;
+		width: 612pt;
+		height: 13pt;
+		font-size: 10pt;
+		font-weight: 400;
+		line-height: 1.12;
+	}
+
+	.spc-meta-row1 {
+		top: 125.26pt;
+	}
+
+	.spc-meta-row2 {
+		top: 138.34pt;
+	}
+
+	.spc-meta-course-label {
+		position: absolute;
+		left: 36pt;
+	}
+
+	.spc-meta-course-val {
+		position: absolute;
+		left: 107.88pt;
+		max-width: 72pt;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.spc-meta-title-label {
+		position: absolute;
+		left: 182.88pt;
+	}
+
+	.spc-meta-title-val {
+		position: absolute;
+		left: 285pt;
+		max-width: 291.72pt;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.spc-meta-section-label {
+		position: absolute;
+		left: 36pt;
+	}
+
+	.spc-meta-section-val {
+		position: absolute;
+		left: 107.88pt;
+		max-width: 115pt;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.spc-meta-units-label {
+		position: absolute;
+		left: 227.88pt;
+	}
+
+	.spc-meta-units-val {
+		position: absolute;
+		left: 306pt;
+	}
+
+	.spc-meta-hours-label {
+		position: absolute;
+		left: 377.88pt;
+	}
+
+	.spc-meta-hours-val {
+		position: absolute;
+		left: 456pt;
+	}
+
+	.spc-table-wrap {
+		position: absolute;
+		left: 36pt;
+		top: 153pt;
+		width: 540.72pt;
+	}
+
+	.spc-table {
+		width: 540.72pt;
+		table-layout: fixed;
+		border-collapse: collapse;
+		font-size: 9pt;
+		line-height: 1.12;
+		color: #000000;
+	}
+
+	.spc-thead-top {
+		height: 15.6pt;
+	}
+
+	.spc-thead-sub {
+		height: 14.4pt;
+	}
+
+	.spc-th-name,
+	.spc-th-group,
+	.spc-th-final,
+	.spc-th-remarks {
+		border: 0.5pt solid #000000;
+		font-weight: 700;
+		background: #ffffff;
+		padding: 0;
+		vertical-align: middle;
+	}
+
+	.spc-th-name {
+		text-align: left;
+		padding-left: 26.28pt;
+	}
+
+	.spc-th-group {
+		text-align: center;
+	}
+
+	.spc-th-final {
+		text-align: center;
+		line-height: 1.35;
+	}
+
+	.spc-th-remarks {
+		text-align: left;
+		padding-left: 5.64pt;
+	}
+
+	/* Match template-grades.pdf: no vertical dividers between Prelim/MTerm/PreFin in the header */
+	.spc-th-sub {
+		border-top: 0.5pt solid #000000;
+		border-bottom: 0.5pt solid #000000;
+		border-left: none;
+		border-right: none;
+		font-weight: 700;
+		text-align: center;
+		background: #ffffff;
+		padding: 0;
+		vertical-align: middle;
+	}
+
+	.spc-th-sub-first {
+		border-left: 0.5pt solid #000000;
+	}
+
+	.spc-th-sub-last {
+		border-right: 0.5pt solid #000000;
+	}
+
+	.spc-row-first {
+		height: 16.2pt;
+	}
+
+	.spc-row {
+		height: 15.6pt;
+	}
+
+	.spc-td-student,
+	.spc-td-prelim,
+	.spc-td-grade-center,
+	.spc-td-remark,
+	.spc-td-empty {
+		border: 0.5pt solid #000000;
+		padding: 0;
+		vertical-align: middle;
+		font-weight: 400;
+	}
+
+	.spc-student-cell {
+		display: flex;
+		align-items: center;
+		padding-left: 5.04pt;
+		padding-right: 3pt;
+		overflow: hidden;
+		white-space: nowrap;
+	}
+
+	.spc-row-num {
+		flex: 0 0 16.2pt;
+		text-align: left;
+	}
+
+	.spc-student-line {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.spc-td-prelim {
+		text-align: left;
+		padding-left: 3.12pt;
+	}
+
+	.spc-td-grade-center {
+		text-align: center;
+	}
+
+	.spc-td-remark {
+		text-align: left;
+		padding-left: 5.64pt;
+		padding-right: 3pt;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.spc-td-empty {
+		height: 22pt;
+		text-align: center;
+		font-style: italic;
+	}
+
+	.spc-nothing-follows {
+		margin: 3.6pt 0 0 0;
+		padding: 0;
+		font-size: 9pt;
+		font-weight: 400;
+		line-height: 1.12;
+		text-align: left;
+	}
+
+	.spc-footer {
+		position: absolute;
+		left: 0;
+		top: 786.24pt;
+		width: 612pt;
+		height: 120pt;
+		font-size: 10pt;
+		font-weight: 400;
+		line-height: 1.12;
+	}
+
+	.spc-footer-rule {
+		position: absolute;
+		left: 36pt;
+		top: 0;
+		width: 540.72pt;
+		border-top: 0.5pt solid #000000;
+	}
+
+	.spc-certified-by {
+		position: absolute;
+		left: 37.92pt;
+		top: 5.5pt;
+	}
+
+	.spc-signatory {
+		position: absolute;
+		top: 37.3pt;
+		text-align: center;
+	}
+
+	.spc-signatory-instructor {
+		left: 87.84pt;
+		width: 169.44pt;
+	}
+
+	.spc-signatory-dean {
+		left: 317.88pt;
+		width: 169.32pt;
+	}
+
+	.spc-signatory-name {
+		min-height: 12pt;
+		padding-bottom: 1.6pt;
+		border-bottom: 0.5pt solid #000000;
+		white-space: nowrap;
+	}
+
+	.spc-signatory-role {
+		margin-top: 2.5pt;
+	}
+
+	.spc-printed-meta {
+		position: absolute;
+		left: 34.8pt;
+		top: 79.9pt;
+		font-style: italic;
+		line-height: 1.18;
+	}
+
+	.spc-printed-gap {
+		margin-left: 5pt;
+	}
+
+	.spc-received-label {
+		position: absolute;
+		left: 240.12pt;
+		top: 79.2pt;
+	}
+
+	.spc-received-staff {
+		position: absolute;
+		left: 297.24pt;
+		top: 94.32pt;
+		width: 102.48pt;
+		border-top: 0.5pt solid #000000;
+		padding-top: 2.3pt;
+		text-align: center;
+	}
+
+	.spc-received-date {
+		position: absolute;
+		left: 416.04pt;
+		top: 94.32pt;
+		width: 55.56pt;
+		border-top: 0.5pt solid #000000;
+		padding-top: 2.3pt;
+		text-align: center;
 	}
 </style>

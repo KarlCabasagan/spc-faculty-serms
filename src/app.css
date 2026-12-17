@@ -159,8 +159,8 @@ select {
 }
 
 @page {
-	size: legal portrait;
-	margin: 0.45in;
+	size: 8.5in 14in;
+	margin: 0;
 }
 
 @media print {
@@ -198,34 +198,29 @@ select {
 		background: transparent !important;
 	}
 
-	.print-grade-sheet {
-		width: 100% !important;
-		min-height: 0 !important;
+	.print-pages-stack {
+		display: block !important;
+		gap: 0 !important;
 		margin: 0 !important;
 		padding: 0 !important;
+		opacity: 1 !important;
+	}
+
+	.print-grade-sheet {
+		width: 612pt !important;
+		height: 1008pt !important;
+		margin: 0 !important;
 		border: none !important;
 		box-shadow: none !important;
 		--tw-ring-shadow: 0 0 #0000 !important;
 		background: #ffffff !important;
 		opacity: 1 !important;
+		break-after: page;
+		page-break-after: always;
 	}
 
-	.print-draft-watermark {
-		position: fixed !important;
-		inset: 0 !important;
-	}
-
-	.print-grade-sheet thead {
-		display: table-header-group;
-	}
-
-	.print-grade-sheet tr {
-		break-inside: avoid;
-		page-break-inside: avoid;
-	}
-
-	.print-signatories {
-		break-inside: avoid;
-		page-break-inside: avoid;
+	.print-grade-sheet:last-child {
+		break-after: auto;
+		page-break-after: auto;
 	}
 }
